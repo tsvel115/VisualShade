@@ -14,6 +14,15 @@ local function get(cls, parent)
     return o
 end
 
+-- Catat efek mana yang memang sudah ada dari game (dipakai tombol Reset)
+local had = {
+    cc     = Lighting:FindFirstChildOfClass("ColorCorrectionEffect") ~= nil,
+    bloom  = Lighting:FindFirstChildOfClass("BloomEffect") ~= nil,
+    rays   = Lighting:FindFirstChildOfClass("SunRaysEffect") ~= nil,
+    atm    = Lighting:FindFirstChildOfClass("Atmosphere") ~= nil,
+    clouds = workspace.Terrain:FindFirstChildOfClass("Clouds") ~= nil,
+}
+
 local cc     = get("ColorCorrectionEffect", Lighting)
 local bloom  = get("BloomEffect", Lighting)
 local dof = Lighting:FindFirstChild("TestDOF")
@@ -83,6 +92,7 @@ RS.Heartbeat:Connect(function()
 end)
 
 local S = {}
+local keyOf, orig = {}, {}
 local saved = {} -- nilai slider yang sudah kamu atur (dipakai ulang setelah ganti map)
 
 -- Objek diambil saat dipakai (bukan disimpan), supaya tetap benar kalau efeknya dibuat ulang
@@ -97,6 +107,7 @@ local getObj = {
 
 local function add(name, min, max, key, p)
     local f = getObj[key]
+    keyOf[name] = key
     table.insert(S, {name, min, max, function() return f()[p] end, function(v) f()[p] = v end})
 end
 
@@ -105,6 +116,7 @@ add("Saturation", -1, 2, "cc", "Saturation")
 add("Contrast", -1, 1, "cc", "Contrast")
 add("Brightness", -1, 1, "cc", "Brightness")
 for _, ch in ipairs({"R", "G", "B"}) do
+    keyOf["Tint " .. ch] = "cc"
     table.insert(S, {"Tint " .. ch, 0, 1,
         function() return cc.TintColor[ch] end,
         function(v)
@@ -145,6 +157,102 @@ add("Fog Haze", 0, 10, "atm", "Haze")
 add("Fog Offset", 0, 1, "atm", "Offset")
 add("Cloud Cover", 0, 1, "clouds", "Cover")
 add("Cloud Density", 0, 1, "clouds", "Density")
+
+-- ===== Lantai basah (Reflectance) - hanya terlihat di layarmu =====
+local wet, wetMat, wetTex = 0, true, true
+local wetScanned, needScan, needUpdate = false, false, false
+local floors = setmetatable({}, {__mode = "k"}) -- part -> {Reflectance asli, Material asli}
+local pendingParts = {}
+
+local forceSet = {} -- part yang dipaksa dianggap lantai (kunci: nama + warna)
+local function forceKey(p) return p.Name .. "|" .. tostring(p.Color) end
+
+-- Lantai = part yang salah satu sumbunya tegak, dengan sisi datar lebar >= 8 stud
+-- (boleh tebal sampai 60 stud, dan boleh diputar)
+local function floorReason(p)
+    if not p:IsA("BasePart") or p:IsA("Terrain") then return false, "bukan part biasa" end
+    if p.Transparency >= 0.95 then return false, "hampir transparan" end
+    local cf, s = p.CFrame, p.Size
+    local axes = {
+        {cf.RightVector, s.X, s.Y, s.Z},
+        {cf.UpVector, s.Y, s.X, s.Z},
+        {cf.LookVector, s.Z, s.X, s.Y},
+    }
+    local flat = false
+    for _, a in ipairs(axes) do
+        if math.abs(a[1].Y) > 0.9 then
+            flat = a[3] >= 8 and a[4] >= 8 and a[2] <= 60
+            if not flat then return false, "ukuran tidak cocok sebagai lantai" end
+        end
+    end
+    if not flat then return false, "miring (tidak datar)" end
+    local m = p:FindFirstAncestorOfClass("Model")
+    if m and Players:GetPlayerFromCharacter(m) then return false, "bagian karakter" end
+    return true, "ok"
+end
+
+local function isFloor(p)
+    if not p:IsA("BasePart") or p:IsA("Terrain") then return false end
+    if p.Transparency >= 0.95 then return false end
+    -- Ukuran sebenarnya di dunia (tahan terhadap rotasi): tinggi vertikal & lebar horizontal
+    local s, cf = p.Size, p.CFrame
+    local r, u, l = cf.RightVector, cf.UpVector, cf.LookVector
+    local vy = math.abs(r.Y) * s.X + math.abs(u.Y) * s.Y + math.abs(l.Y) * s.Z
+    local hx = math.abs(r.X) * s.X + math.abs(u.X) * s.Y + math.abs(l.X) * s.Z
+    local hz = math.abs(r.Z) * s.X + math.abs(u.Z) * s.Y + math.abs(l.Z) * s.Z
+    if vy > 8 or hx < 10 or hz < 10 then return false end
+    local m = p:FindFirstAncestorOfClass("Model")
+    if m and Players:GetPlayerFromCharacter(m) then return false end
+    return true
+end
+
+local function applyWet(p, o)
+    p.Reflectance = wet
+    p.Material = wetMat and Enum.Material.SmoothPlastic or o[2]
+    for c, t0 in pairs(o[3]) do
+        if c.Parent then
+            c.Transparency = wetTex and (t0 + (1 - t0) * wet * 0.8) or t0
+        end
+    end
+end
+
+local function wetPart(p)
+    if not isFloor(p) then return end
+    local o = floors[p]
+    if not o then
+        o = {p.Reflectance, p.Material, {}}
+        floors[p] = o
+    end
+    for _, c in ipairs(p:GetChildren()) do
+        if (c:IsA("Texture") or c:IsA("Decal")) and o[3][c] == nil then
+            o[3][c] = c.Transparency
+        end
+    end
+    applyWet(p, o)
+end
+
+local function setWet(v)
+    if v == wet then return end
+    wet = v
+    if v > 0 and not wetScanned then needScan = true end
+    needUpdate = true
+end
+
+local function wetRestore()
+    for p, o in pairs(floors) do
+        if p.Parent then
+            p.Reflectance = o[1]
+            p.Material = o[2]
+        end
+        for c, t0 in pairs(o[3]) do
+            if c.Parent then c.Transparency = t0 end
+        end
+    end
+    table.clear(floors)
+    wetScanned = false
+end
+
+table.insert(S, {"Lantai Basah", 0, 1, function() return wet end, setWet})
 
 -- GUI
 local sg = Instance.new("ScreenGui")
@@ -314,7 +422,338 @@ killBtn.MouseButton1Click:Connect(function()
     setDOF(dofVals.far, dofVals.near, dofVals.focus, dofVals.radius)
 end)
 
-sf.CanvasSize = UDim2.new(0, 0, 0, by + 134)
+local matBtn = mkPanelBtn("Material kilap: ON", 10, by + 130, 208)
+matBtn.MouseButton1Click:Connect(function()
+    wetMat = not wetMat
+    matBtn.Text = "Material kilap: " .. (wetMat and "ON" or "OFF")
+    needUpdate = true
+end)
+
+local texBtn = mkPanelBtn("Tekstur tembus: ON", 10, by + 166, 208)
+texBtn.MouseButton1Click:Connect(function()
+    wetTex = not wetTex
+    texBtn.Text = "Tekstur tembus: " .. (wetTex and "ON" or "OFF")
+    needUpdate = true
+end)
+
+sf.CanvasSize = UDim2.new(0, 0, 0, by + 206)
+
+-- Worker lantai basah: scan sekali, lalu hanya memproses part baru (misalnya map baru)
+workspace.DescendantAdded:Connect(function(d)
+    if wet > 0 and d:IsA("BasePart") then table.insert(pendingParts, d) end
+end)
+
+task.spawn(function()
+    while sg.Parent do
+        pcall(function()
+            if wet <= 0 then
+                if wetScanned then wetRestore() end
+                needScan, needUpdate = false, false
+            elseif needScan then
+                needScan, needUpdate, wetScanned = false, false, true
+                local n = 0
+                for _, d in ipairs(workspace:GetDescendants()) do
+                    if d:IsA("BasePart") then wetPart(d) end
+                    n = n + 1
+                    if n % 500 == 0 then task.wait() end
+                end
+            elseif needUpdate then
+                needUpdate = false
+                for p, o in pairs(floors) do
+                    if p.Parent then applyWet(p, o) end
+                end
+            end
+            if wet > 0 and #pendingParts > 0 then
+                local list = pendingParts
+                pendingParts = {}
+                for _, p in ipairs(list) do
+                    if p.Parent then wetPart(p) end
+                end
+            end
+        end)
+        task.wait(0.5)
+    end
+end)
+
+-- ===== Preset, Reset, Skybox =====
+local NEUTRAL = {
+    Saturation = 0, Contrast = 0, Brightness = 0,
+    ["Tint R"] = 1, ["Tint G"] = 1, ["Tint B"] = 1,
+    Bloom = 0, ["Bloom Size"] = 24, ["Bloom Threshold"] = 2,
+    ["Sun Rays"] = 0, ["Rays Spread"] = 1, ["Sun Glare"] = 0,
+    ["Fog Density"] = 0, ["Fog Haze"] = 0, ["Fog Offset"] = 0,
+    ["Cloud Cover"] = 0, ["Cloud Density"] = 0.5,
+    ["DOF Far"] = 0, ["DOF Near"] = 0, ["DOF Focus Dist"] = 20, ["DOF Radius"] = 10,
+    ["Lantai Basah"] = 0,
+}
+
+-- Nilai awal (sebelum kamu mengubah apa pun) untuk tombol Reset
+local byName = {}
+for _, sl in ipairs(S) do
+    orig[sl[1]] = sl[4]()
+    byName[sl[1]] = sl
+end
+local origAtm = {Color = atm.Color, Decay = atm.Decay}
+
+local function resetValue(name)
+    local k = keyOf[name]
+    if k == nil then return NEUTRAL[name] end
+    if k == "light" or had[k] then return orig[name] end
+    return NEUTRAL[name] -- efek ini dibuat oleh script, jadi "semula" = netral
+end
+
+-- Skybox
+local skyFaces = {"SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp"}
+local skyStars, skyFacesCfg = nil, nil
+local skyOrig, mySky = nil, nil
+local atmCfg = nil
+
+local function snapshotSky(sk)
+    local t = {StarCount = sk.StarCount}
+    for _, f in ipairs(skyFaces) do t[f] = sk[f] end
+    return t
+end
+
+local function restoreSky()
+    local sk = Lighting:FindFirstChildOfClass("Sky")
+    if type(skyOrig) == "table" and sk then
+        sk.StarCount = skyOrig.StarCount
+        for _, f in ipairs(skyFaces) do sk[f] = skyOrig[f] end
+    elseif skyOrig == false and mySky and mySky.Parent then
+        mySky:Destroy()
+    end
+    skyOrig, mySky = nil, nil
+end
+
+local function refreshSky()
+    if skyStars == nil and skyFacesCfg == nil then
+        if skyOrig ~= nil then restoreSky() end
+        return
+    end
+    local sk = Lighting:FindFirstChildOfClass("Sky")
+    if skyOrig == nil then skyOrig = sk and snapshotSky(sk) or false end
+    if not sk then
+        sk = Instance.new("Sky")
+        sk.Parent = Lighting
+        mySky = sk
+    end
+    if skyStars ~= nil then
+        sk.StarCount = skyStars
+    elseif type(skyOrig) == "table" then
+        sk.StarCount = skyOrig.StarCount
+    end
+    for i, f in ipairs(skyFaces) do
+        if skyFacesCfg then
+            sk[f] = skyFacesCfg[i]
+        elseif type(skyOrig) == "table" then
+            sk[f] = skyOrig[f]
+        end
+    end
+end
+
+-- Dipanggil berkala oleh loop pemulihan (warna atmosfer + skybox)
+local function reapplyExtras()
+    pcall(function()
+        if atmCfg then
+            atm.Color = atmCfg.Color
+            atm.Decay = atmCfg.Decay
+        end
+        if skyStars ~= nil or skyFacesCfg ~= nil then refreshSky() end
+    end)
+end
+
+-- Data preset
+local C = Color3.fromRGB
+local PRESETS = {
+    {name = "Sinematik",
+     v = {Saturation = -0.05, Contrast = 0.25, Brightness = -0.02,
+          ["Tint R"] = 1, ["Tint G"] = 0.95, ["Tint B"] = 0.88,
+          Bloom = 0.5, ["Bloom Size"] = 30, ["Bloom Threshold"] = 1.2, ["Sun Rays"] = 0.1,
+          ["DOF Far"] = 0.5, ["DOF Focus Dist"] = 60, ["DOF Radius"] = 30}},
+    {name = "Cerah Vivid",
+     v = {Saturation = 0.5, Contrast = 0.15, Brightness = 0.03,
+          Bloom = 0.4, ["Bloom Threshold"] = 1.5, ["Sun Rays"] = 0.15,
+          ["Time of Day"] = 14, ["Sun Brightness"] = 3}},
+    {name = "Sore Hangat",
+     v = {["Time of Day"] = 17.3, Saturation = 0.2, Contrast = 0.2, Exposure = 0.2,
+          ["Tint R"] = 1, ["Tint G"] = 0.9, ["Tint B"] = 0.78,
+          Bloom = 0.6, ["Bloom Size"] = 36, ["Bloom Threshold"] = 1.1,
+          ["Sun Rays"] = 0.3, ["Rays Spread"] = 0.9, ["Sun Glare"] = 2,
+          ["Fog Density"] = 0.3, ["Fog Haze"] = 1.5,
+          ["Cloud Cover"] = 0.4, ["Cloud Density"] = 0.5},
+     atm = {C(255, 190, 140), C(255, 150, 90)}},
+    {name = "Malam Hujan",
+     v = {["Time of Day"] = 0, Saturation = -0.25, Contrast = 0.3, Brightness = -0.05,
+          ["Tint R"] = 0.8, ["Tint G"] = 0.88, ["Tint B"] = 1,
+          Bloom = 0.9, ["Bloom Size"] = 40, ["Bloom Threshold"] = 0.9,
+          ["Fog Density"] = 0.45, ["Fog Haze"] = 3, ["Lantai Basah"] = 0.55,
+          ["Cloud Cover"] = 0.8, ["Cloud Density"] = 0.8,
+          ["DOF Far"] = 0.4, ["DOF Focus Dist"] = 50, ["DOF Radius"] = 30},
+     atm = {C(90, 100, 130), C(60, 70, 110)}, stars = 800},
+    {name = "Pagi Berkabut",
+     v = {["Time of Day"] = 7, Saturation = -0.15, Contrast = -0.05, Brightness = 0.05,
+          ["Tint R"] = 0.92, ["Tint G"] = 0.97, ["Tint B"] = 1,
+          ["Fog Density"] = 0.5, ["Fog Haze"] = 4, ["Fog Offset"] = 0.2,
+          Bloom = 0.5, ["Bloom Size"] = 40, ["Bloom Threshold"] = 1.5, ["Sun Rays"] = 0.25,
+          ["Lantai Basah"] = 0.3, ["Cloud Cover"] = 0.6, ["Cloud Density"] = 0.5},
+     atm = {C(200, 210, 220), C(190, 200, 215)}},
+    {name = "Horor Gelap",
+     v = {["Time of Day"] = 23, Saturation = -0.5, Contrast = 0.4, Brightness = -0.12, Exposure = -1,
+          ["Tint R"] = 0.8, ["Tint G"] = 0.95, ["Tint B"] = 0.85,
+          ["Fog Density"] = 0.6, ["Fog Haze"] = 5, Bloom = 0.3,
+          ["DOF Far"] = 0.9, ["DOF Focus Dist"] = 25, ["DOF Radius"] = 12,
+          ["Cloud Cover"] = 0.7, ["Cloud Density"] = 0.6},
+     atm = {C(70, 90, 80), C(40, 60, 50)}, stars = 2500},
+    {name = "Hitam Putih (Noir)",
+     v = {Saturation = -1, Contrast = 0.45, Bloom = 0.3, ["Bloom Threshold"] = 1.5, ["Sun Rays"] = 0.1}},
+    {name = "Pastel Anime",
+     v = {["Time of Day"] = 15, Saturation = 0.35, Contrast = -0.1, Brightness = 0.08, Exposure = 0.3,
+          ["Tint R"] = 1, ["Tint G"] = 0.92, ["Tint B"] = 0.97,
+          Bloom = 0.9, ["Bloom Size"] = 48, ["Bloom Threshold"] = 0.85, ["Sun Rays"] = 0.2,
+          ["Cloud Cover"] = 0.5, ["Cloud Density"] = 0.4},
+     atm = {C(255, 214, 235), C(240, 190, 225)}},
+    {name = "Cyberpunk Neon",
+     v = {["Time of Day"] = 0, Saturation = 0.6, Contrast = 0.35,
+          ["Tint R"] = 0.85, ["Tint G"] = 0.75, ["Tint B"] = 1,
+          Bloom = 1.3, ["Bloom Size"] = 48, ["Bloom Threshold"] = 0.7,
+          ["Fog Density"] = 0.35, ["Fog Haze"] = 2, ["Lantai Basah"] = 0.6},
+     atm = {C(120, 60, 200), C(90, 40, 160)}},
+}
+
+local statusLbl -- diisi saat UI preset dibuat
+
+local function setSlider(name, v, persist)
+    local sl = byName[name]
+    if not sl then return end
+    pcall(sl[5], v)
+    saved[name] = persist and v or nil
+end
+
+local function applyPreset(p)
+    for _, sl in ipairs(S) do
+        local name = sl[1]
+        local v = p.v[name]
+        if v ~= nil then
+            setSlider(name, v, true)
+        elseif name == "Time of Day" then
+            saved[name] = nil -- jam tidak diubah, biarkan game yang mengatur
+        else
+            local rv = resetValue(name)
+            if rv ~= nil then setSlider(name, rv, false) end
+        end
+    end
+    if p.atm then
+        atmCfg = {Color = p.atm[1], Decay = p.atm[2]}
+    else
+        atmCfg = nil
+        pcall(function() atm.Color = origAtm.Color; atm.Decay = origAtm.Decay end)
+    end
+    skyStars = p.stars
+    refreshSky()
+    reapplyExtras()
+    refreshAll()
+    if statusLbl then statusLbl.Text = "Aktif: " .. p.name end
+end
+
+local function resetAll()
+    for _, sl in ipairs(S) do
+        local name = sl[1]
+        saved[name] = nil
+        local rv = resetValue(name)
+        if rv ~= nil then pcall(sl[5], rv) end
+    end
+    atmCfg = nil
+    pcall(function() atm.Color = origAtm.Color; atm.Decay = origAtm.Decay end)
+    skyStars, skyFacesCfg = nil, nil
+    refreshSky()
+    refreshAll()
+    if statusLbl then statusLbl.Text = "Semua dikembalikan ke awal" end
+end
+
+-- UI preset (tombol ★)
+local pf = Instance.new("ScrollingFrame")
+pf.Size = UDim2.new(0, 200, 0, 320)
+pf.Position = UDim2.new(0, 270, 0.2, 0)
+pf.ScrollBarThickness = 4
+pf.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+pf.Visible = false
+pf.Parent = sg
+
+local pbtn = mkBtn("★", {0, 172}, {0.2, -42})
+pbtn.TextSize = 20
+pbtn.MouseButton1Click:Connect(function() pf.Visible = not pf.Visible end)
+
+local function pfLabel(text, y, h)
+    local l = Instance.new("TextLabel")
+    l.Size = UDim2.new(1, -20, 0, h)
+    l.Position = UDim2.new(0, 10, 0, y)
+    l.BackgroundTransparency = 1
+    l.TextColor3 = Color3.fromRGB(180, 220, 255)
+    l.TextSize = 12
+    l.TextWrapped = true
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    l.TextYAlignment = Enum.TextYAlignment.Top
+    l.Text = text
+    l.Parent = pf
+    return l
+end
+
+local function pfBtn(text, y, color, fn)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, -20, 0, 30)
+    b.Position = UDim2.new(0, 10, 0, y)
+    b.BackgroundColor3 = color or Color3.fromRGB(50, 50, 50)
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.TextSize = 13
+    b.Text = text
+    b.Parent = pf
+    b.MouseButton1Click:Connect(fn)
+    return b
+end
+
+statusLbl = pfLabel("Pilih preset", 6, 18)
+local py = 30
+for _, p in ipairs(PRESETS) do
+    pfBtn(p.name, py, nil, function() applyPreset(p) end)
+    py = py + 36
+end
+pfBtn("↺ Reset Semua", py + 4, Color3.fromRGB(140, 40, 40), resetAll)
+py = py + 50
+
+pfLabel("Skybox kustom: tempel 6 asset ID (Bk, Dn, Ft, Lf, Rt, Up)", py, 32)
+py = py + 36
+local skyBox = Instance.new("TextBox")
+skyBox.Size = UDim2.new(1, -20, 0, 30)
+skyBox.Position = UDim2.new(0, 10, 0, py)
+skyBox.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+skyBox.TextColor3 = Color3.new(1, 1, 1)
+skyBox.PlaceholderText = "6 ID, pisah spasi/koma"
+skyBox.TextSize = 12
+skyBox.ClearTextOnFocus = false
+skyBox.Text = ""
+skyBox.Parent = pf
+py = py + 36
+
+pfBtn("Pasang Skybox", py, nil, function()
+    local ids = {}
+    for id in string.gmatch(skyBox.Text, "%d+") do
+        table.insert(ids, "rbxassetid://" .. id)
+    end
+    if #ids == 6 then
+        skyFacesCfg = ids
+        refreshSky()
+        statusLbl.Text = "Skybox kustom dipasang"
+    else
+        statusLbl.Text = "Butuh 6 ID (kamu isi " .. #ids .. ")"
+    end
+end)
+py = py + 36
+pfBtn("Hapus Skybox Kustom", py, nil, function()
+    skyFacesCfg = nil
+    refreshSky()
+    statusLbl.Text = "Skybox kustom dihapus"
+end)
+pf.CanvasSize = UDim2.new(0, 0, 0, py + 46)
 
 -- ===== Tahan banting saat ganti map =====
 -- Game sering menghapus/mengganti efek di Lighting saat ganti map. Script ini
@@ -363,6 +802,7 @@ local function maintain()
     pcall(function()
         ensureEffects()
         reapplySaved()
+        reapplyExtras()
         setDOF(dofVals.far, dofVals.near, dofVals.focus, dofVals.radius)
         if dofLock then
             killOtherDOFs()
