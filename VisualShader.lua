@@ -8,6 +8,11 @@ local cam = workspace.CurrentCamera
 
 local uiDrag = false -- true saat slider sedang digeser
 
+-- Satu instance saja: kalau script dijalankan ulang, instance lama dibersihkan dulu
+local env = (getgenv and getgenv()) or _G
+if env.__VisualShaderCleanup then pcall(env.__VisualShaderCleanup) end
+local alive = true
+
 local function get(cls, parent)
     local o = parent:FindFirstChildOfClass(cls) or Instance.new(cls)
     o.Parent = parent
@@ -85,7 +90,7 @@ killOtherDOFs()
 
 -- Mode kunci: terapkan ulang tiap frame kalau game menimpa efek
 RS.Heartbeat:Connect(function()
-    if not dofLock then return end
+    if not alive or not dofLock then return end
     if dof.Parent ~= dofTarget() then dof.Parent = dofTarget() end
     setDOF(dofVals.far, dofVals.near, dofVals.focus, dofVals.radius)
     killOtherDOFs()
@@ -164,9 +169,6 @@ local wetScanned, needScan, needUpdate = false, false, false
 local floors = setmetatable({}, {__mode = "k"}) -- part -> {Reflectance asli, Material asli}
 local pendingParts = {}
 
-local forceSet = {} -- part yang dipaksa dianggap lantai (kunci: nama + warna)
-local function forceKey(p) return p.Name .. "|" .. tostring(p.Color) end
-
 -- Lantai = part yang salah satu sumbunya tegak, dengan sisi datar lebar >= 8 stud
 -- (boleh tebal sampai 60 stud, dan boleh diputar)
 local function floorReason(p)
@@ -192,18 +194,7 @@ local function floorReason(p)
 end
 
 local function isFloor(p)
-    if not p:IsA("BasePart") or p:IsA("Terrain") then return false end
-    if p.Transparency >= 0.95 then return false end
-    -- Ukuran sebenarnya di dunia (tahan terhadap rotasi): tinggi vertikal & lebar horizontal
-    local s, cf = p.Size, p.CFrame
-    local r, u, l = cf.RightVector, cf.UpVector, cf.LookVector
-    local vy = math.abs(r.Y) * s.X + math.abs(u.Y) * s.Y + math.abs(l.Y) * s.Z
-    local hx = math.abs(r.X) * s.X + math.abs(u.X) * s.Y + math.abs(l.X) * s.Z
-    local hz = math.abs(r.Z) * s.X + math.abs(u.Z) * s.Y + math.abs(l.Z) * s.Z
-    if vy > 8 or hx < 10 or hz < 10 then return false end
-    local m = p:FindFirstAncestorOfClass("Model")
-    if m and Players:GetPlayerFromCharacter(m) then return false end
-    return true
+    return (floorReason(p))
 end
 
 local function applyWet(p, o)
@@ -440,7 +431,7 @@ sf.CanvasSize = UDim2.new(0, 0, 0, by + 206)
 
 -- Worker lantai basah: scan sekali, lalu hanya memproses part baru (misalnya map baru)
 workspace.DescendantAdded:Connect(function(d)
-    if wet > 0 and d:IsA("BasePart") then table.insert(pendingParts, d) end
+    if alive and wet > 0 and d:IsA("BasePart") then table.insert(pendingParts, d) end
 end)
 
 task.spawn(function()
@@ -581,7 +572,7 @@ local PRESETS = {
           ["Sun Rays"] = 0.3, ["Rays Spread"] = 0.9, ["Sun Glare"] = 2,
           ["Fog Density"] = 0.3, ["Fog Haze"] = 1.5,
           ["Cloud Cover"] = 0.4, ["Cloud Density"] = 0.5},
-     atm = {C(255, 190, 140), C(255, 150, 90)}},
+     atm = {C(255, 190, 140), C(255, 150, 90)}, skyId = 82796424171704},
     {name = "Malam Hujan",
      v = {["Time of Day"] = 0, Saturation = -0.25, Contrast = 0.3, Brightness = -0.05,
           ["Tint R"] = 0.8, ["Tint G"] = 0.88, ["Tint B"] = 1,
@@ -603,7 +594,7 @@ local PRESETS = {
           ["Fog Density"] = 0.6, ["Fog Haze"] = 5, Bloom = 0.3,
           ["DOF Far"] = 0.9, ["DOF Focus Dist"] = 25, ["DOF Radius"] = 12,
           ["Cloud Cover"] = 0.7, ["Cloud Density"] = 0.6},
-     atm = {C(70, 90, 80), C(40, 60, 50)}, stars = 2500},
+     atm = {C(70, 90, 80), C(40, 60, 50)}, stars = 2500, skyId = 113516433845691},
     {name = "Hitam Putih (Noir)",
      v = {Saturation = -1, Contrast = 0.45, Bloom = 0.3, ["Bloom Threshold"] = 1.5, ["Sun Rays"] = 0.1}},
     {name = "Pastel Anime",
@@ -611,16 +602,79 @@ local PRESETS = {
           ["Tint R"] = 1, ["Tint G"] = 0.92, ["Tint B"] = 0.97,
           Bloom = 0.9, ["Bloom Size"] = 48, ["Bloom Threshold"] = 0.85, ["Sun Rays"] = 0.2,
           ["Cloud Cover"] = 0.5, ["Cloud Density"] = 0.4},
-     atm = {C(255, 214, 235), C(240, 190, 225)}},
+     atm = {C(255, 214, 235), C(240, 190, 225)}, skyId = 8202961731},
     {name = "Cyberpunk Neon",
      v = {["Time of Day"] = 0, Saturation = 0.6, Contrast = 0.35,
           ["Tint R"] = 0.85, ["Tint G"] = 0.75, ["Tint B"] = 1,
           Bloom = 1.3, ["Bloom Size"] = 48, ["Bloom Threshold"] = 0.7,
           ["Fog Density"] = 0.35, ["Fog Haze"] = 2, ["Lantai Basah"] = 0.6},
-     atm = {C(120, 60, 200), C(90, 40, 160)}},
+     atm = {C(120, 60, 200), C(90, 40, 160)}, skyId = 97217807432993},
+    {name = "Gurun Terik",
+     v = {["Time of Day"] = 13, Saturation = 0.25, Contrast = 0.2, ["Sun Brightness"] = 3,
+          ["Tint R"] = 1, ["Tint G"] = 0.95, ["Tint B"] = 0.8,
+          Bloom = 0.5, ["Bloom Size"] = 30, ["Bloom Threshold"] = 1.3,
+          ["Sun Rays"] = 0.25, ["Sun Glare"] = 1.5, ["Fog Density"] = 0.15, ["Fog Haze"] = 1.5},
+     atm = {C(240, 210, 160), C(230, 190, 130)}, skyId = 138907351102721},
+    {name = "Senja Dramatis",
+     v = {["Time of Day"] = 18, Saturation = 0.3, Contrast = 0.3, Exposure = 0.1,
+          ["Tint R"] = 1, ["Tint G"] = 0.85, ["Tint B"] = 0.75,
+          Bloom = 0.8, ["Bloom Size"] = 40, ["Bloom Threshold"] = 1,
+          ["Sun Rays"] = 0.4, ["Rays Spread"] = 0.9, ["Sun Glare"] = 3,
+          ["Fog Density"] = 0.25, ["Fog Haze"] = 2},
+     atm = {C(255, 160, 110), C(220, 110, 80)}, skyId = 3017752195},
 }
 
 local statusLbl -- diisi saat UI preset dibuat
+
+-- Skybox dari Creator Store: ID aset biasanya berupa Model yang berisi objek Sky,
+-- jadi dimuat lewat GetObjects lalu 6 gambar sisinya dipakai.
+local SKYBOXES = {
+    {"Galaxy Night", 97217807432993},
+    {"Cells Sky", 131695405187978},
+    {"Dark Nebula", 113516433845691},
+    {"Simple Sunset", 82796424171704},
+    {"Pink Sky", 8202961731},
+    {"Dune Sky", 138907351102721},
+    {"Sunset Skybox", 3017752195},
+}
+local skyCache = {}
+
+local function loadSkyFaces(id)
+    if skyCache[id] then return skyCache[id] end
+    local okk, objs = pcall(function() return game:GetObjects("rbxassetid://" .. id) end)
+    if not okk or type(objs) ~= "table" then
+        return nil, "executor tidak bisa memuat aset (GetObjects)"
+    end
+    local found
+    for _, o in ipairs(objs) do
+        if o:IsA("Sky") then found = o break end
+        local d = o:FindFirstChildWhichIsA("Sky", true)
+        if d then found = d break end
+    end
+    local faces
+    if found then
+        faces = {}
+        for i, f in ipairs(skyFaces) do faces[i] = found[f] end
+    end
+    for _, o in ipairs(objs) do pcall(function() o:Destroy() end) end
+    if not faces then return nil, "tidak ada objek Sky di aset ini" end
+    skyCache[id] = faces
+    return faces
+end
+
+local function applySkyId(id, label)
+    if statusLbl then statusLbl.Text = "Memuat skybox " .. label .. "..." end
+    task.spawn(function()
+        local faces, err = loadSkyFaces(id)
+        if faces then
+            skyFacesCfg = faces
+            refreshSky()
+            if statusLbl then statusLbl.Text = "Skybox: " .. label end
+        elseif statusLbl then
+            statusLbl.Text = "Gagal (" .. label .. "): " .. err
+        end
+    end)
+end
 
 local function setSlider(name, v, persist)
     local sl = byName[name]
@@ -649,10 +703,12 @@ local function applyPreset(p)
         pcall(function() atm.Color = origAtm.Color; atm.Decay = origAtm.Decay end)
     end
     skyStars = p.stars
+    skyFacesCfg = nil
     refreshSky()
     reapplyExtras()
     refreshAll()
     if statusLbl then statusLbl.Text = "Aktif: " .. p.name end
+    if p.skyId then applySkyId(p.skyId, p.name) end
 end
 
 local function resetAll()
@@ -719,6 +775,14 @@ for _, p in ipairs(PRESETS) do
 end
 pfBtn("↺ Reset Semua", py + 4, Color3.fromRGB(140, 40, 40), resetAll)
 py = py + 50
+
+pfLabel("Skybox cepat:", py, 16)
+py = py + 20
+for _, sb in ipairs(SKYBOXES) do
+    pfBtn(sb[1], py, nil, function() applySkyId(sb[2], sb[1]) end)
+    py = py + 36
+end
+py = py + 4
 
 pfLabel("Skybox kustom: tempel 6 asset ID (Bk, Dn, Ft, Lf, Rt, Up)", py, 32)
 py = py + 36
@@ -797,7 +861,7 @@ end
 
 local busy = false
 local function maintain()
-    if busy then return end
+    if busy or not alive then return end
     busy = true
     pcall(function()
         ensureEffects()
@@ -937,3 +1001,12 @@ RS.RenderStepped:Connect(function(dt)
     pos = pos + (move + Vector3.new(0, v, 0)) * 50 * speeds[si] * fast * dt
     cam.CFrame = CFrame.new(pos) * CFrame.fromOrientation(pitch, yaw, 0)
 end)
+
+-- Dipanggil otomatis kalau script ini dijalankan lagi (membersihkan instance lama)
+env.__VisualShaderCleanup = function()
+    alive = false
+    pcall(resetAll)
+    pcall(wetRestore)
+    pcall(function() if fcOn then setFreecam(false) end end)
+    pcall(function() sg:Destroy() end)
+end
