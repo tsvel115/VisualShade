@@ -641,23 +641,47 @@ local skyCache = {}
 
 local function loadSkyFaces(id)
     if skyCache[id] then return skyCache[id] end
-    local okk, objs = pcall(function() return game:GetObjects("rbxassetid://" .. id) end)
-    if not okk or type(objs) ~= "table" then
-        return nil, "executor tidak bisa memuat aset (GetObjects)"
+
+    -- Coba beberapa cara memuat aset (tergantung dukungan executor)
+    local objs
+    local errs = {}
+    local function try(name, fn)
+        if objs then return end
+        local okk, r = pcall(fn)
+        if okk and typeof(r) == "Instance" then r = {r} end
+        if okk and type(r) == "table" and #r > 0 then
+            objs = r
+        else
+            table.insert(errs, name .. ": " .. (okk and "kosong" or string.sub(tostring(r), 1, 60)))
+        end
     end
+    try("GetObjects", function() return game:GetObjects("rbxassetid://" .. id) end)
+    try("LoadAsset", function() return game:GetService("InsertService"):LoadAsset(id) end)
+    if not objs then return nil, table.concat(errs, " | ") end
+
+    -- Cari objek Sky di dalam aset
     local found
+    local kinds = {}
     for _, o in ipairs(objs) do
+        if #kinds < 6 then table.insert(kinds, o.ClassName) end
         if o:IsA("Sky") then found = o break end
         local d = o:FindFirstChildWhichIsA("Sky", true)
         if d then found = d break end
+        for _, c in ipairs(o:GetDescendants()) do
+            if #kinds < 6 then table.insert(kinds, c.ClassName) end
+        end
     end
+
     local faces
     if found then
         faces = {}
         for i, f in ipairs(skyFaces) do faces[i] = found[f] end
     end
     for _, o in ipairs(objs) do pcall(function() o:Destroy() end) end
-    if not faces then return nil, "tidak ada objek Sky di aset ini" end
+
+    if not faces then
+        return nil, "aset termuat tapi tidak ada Sky. Isinya: " .. table.concat(kinds, ", ")
+    end
     skyCache[id] = faces
     return faces
 end
@@ -767,8 +791,8 @@ local function pfBtn(text, y, color, fn)
     return b
 end
 
-statusLbl = pfLabel("Pilih preset", 6, 18)
-local py = 30
+statusLbl = pfLabel("Pilih preset", 6, 44)
+local py = 54
 for _, p in ipairs(PRESETS) do
     pfBtn(p.name, py, nil, function() applyPreset(p) end)
     py = py + 36
