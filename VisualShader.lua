@@ -165,16 +165,24 @@ add("Cloud Density", 0, 1, "clouds", "Density")
 
 -- ===== Lantai basah (Reflectance) - hanya terlihat di layarmu =====
 local wet, wetMat, wetTex = 0, true, true
-local wetScanned, needScan, needUpdate = false, false, false
+local wetScanned, needScan, needUpdate, needRescan = false, false, false, false
+local wetAll = false -- false = hanya lantai, true = semua part besar
 local floors = setmetatable({}, {__mode = "k"}) -- part -> {Reflectance asli, Material asli}
 local pendingParts = {}
 
--- Lantai = part yang salah satu sumbunya tegak, dengan sisi datar lebar >= 8 stud
--- (boleh tebal sampai 60 stud, dan boleh diputar)
+-- Mode "Lantai": part yang salah satu sumbunya tegak, dengan sisi datar >= 4 stud
+-- (boleh tebal sampai 60 stud, dan boleh diputar).
+-- Mode "Semua": semua part solid yang cukup besar (>= 4 stud di sisi terpanjang).
 local function floorReason(p)
     if not p:IsA("BasePart") or p:IsA("Terrain") then return false, "bukan part biasa" end
     if p.Transparency >= 0.95 then return false, "hampir transparan" end
+    local m = p:FindFirstAncestorOfClass("Model")
+    if m and Players:GetPlayerFromCharacter(m) then return false, "bagian karakter" end
     local cf, s = p.CFrame, p.Size
+    if wetAll then
+        if math.max(s.X, s.Y, s.Z) < 4 then return false, "terlalu kecil" end
+        return true, "ok (mode semua)"
+    end
     local axes = {
         {cf.RightVector, s.X, s.Y, s.Z},
         {cf.UpVector, s.Y, s.X, s.Z},
@@ -183,13 +191,11 @@ local function floorReason(p)
     local flat = false
     for _, a in ipairs(axes) do
         if math.abs(a[1].Y) > 0.9 then
-            flat = a[3] >= 8 and a[4] >= 8 and a[2] <= 60
+            flat = a[3] >= 4 and a[4] >= 4 and a[2] <= 60
             if not flat then return false, "ukuran tidak cocok sebagai lantai" end
         end
     end
     if not flat then return false, "miring (tidak datar)" end
-    local m = p:FindFirstAncestorOfClass("Model")
-    if m and Players:GetPlayerFromCharacter(m) then return false, "bagian karakter" end
     return true, "ok"
 end
 
@@ -427,7 +433,14 @@ texBtn.MouseButton1Click:Connect(function()
     needUpdate = true
 end)
 
-sf.CanvasSize = UDim2.new(0, 0, 0, by + 206)
+local scopeBtn = mkPanelBtn("Cakupan: Lantai", 10, by + 202, 208)
+scopeBtn.MouseButton1Click:Connect(function()
+    wetAll = not wetAll
+    scopeBtn.Text = "Cakupan: " .. (wetAll and "Semua part" or "Lantai")
+    needRescan = true
+end)
+
+sf.CanvasSize = UDim2.new(0, 0, 0, by + 242)
 
 -- Worker lantai basah: scan sekali, lalu hanya memproses part baru (misalnya map baru)
 workspace.DescendantAdded:Connect(function(d)
@@ -437,6 +450,11 @@ end)
 task.spawn(function()
     while sg.Parent do
         pcall(function()
+            if needRescan then
+                needRescan = false
+                wetRestore()
+                if wet > 0 then needScan = true end
+            end
             if wet <= 0 then
                 if wetScanned then wetRestore() end
                 needScan, needUpdate = false, false
