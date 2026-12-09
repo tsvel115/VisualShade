@@ -1,12 +1,10 @@
--- Visual Shader + Freecam (client-side, untuk executor)
+-- Visual Shader + Freecam + Clone Outfit (client-side, untuk executor)
 local Lighting = game:GetService("Lighting")
 local UIS = game:GetService("UserInputService")
 local RS = game:GetService("RunService")
 local Players = game:GetService("Players")
 local plr = Players.LocalPlayer
 local cam = workspace.CurrentCamera
-
-local uiDrag = false -- true saat slider sedang digeser
 
 -- Satu instance saja: kalau script dijalankan ulang, instance lama dibersihkan dulu
 local env = (getgenv and getgenv()) or _G
@@ -251,196 +249,11 @@ end
 
 table.insert(S, {"Lantai Basah", 0, 1, function() return wet end, setWet})
 
--- GUI
-local sg = Instance.new("ScreenGui")
-sg.ResetOnSpawn = false
-local ok = pcall(function() sg.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
-if not ok or not sg.Parent then
-    sg.Parent = plr:WaitForChild("PlayerGui")
-end
-
-local sf = Instance.new("ScrollingFrame")
-sf.Size = UDim2.new(0, 240, 0, 320)
-sf.Position = UDim2.new(0, 20, 0.2, 0)
-sf.CanvasSize = UDim2.new(0, 0, 0, #S * 44 + 10)
-sf.ScrollBarThickness = 4
-sf.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
-sf.Parent = sg
-
-local function mkBtn(text, x, y, w)
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.new(0, w or 36, 0, 36)
-    b.Position = UDim2.new(x[1], x[2], y[1], y[2])
-    b.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
-    b.TextColor3 = Color3.new(1, 1, 1)
-    b.TextSize = 16
-    b.Text = text
-    b.Parent = sg
-    return b
-end
-
--- Tombol sembunyi/tampilkan menu
-local tbtn = mkBtn("☰", {0, 20}, {0.2, -42})
-tbtn.TextSize = 20
-tbtn.MouseButton1Click:Connect(function() sf.Visible = not sf.Visible end)
-UIS.InputBegan:Connect(function(input, gpe)
-    if not gpe and input.KeyCode == Enum.KeyCode.RightShift then
-        sf.Visible = not sf.Visible
-    end
-end)
-
--- Slider
+-- Daftar penyegar slider (diisi oleh UI)
 local refreshers = {}
-for i, s in ipairs(S) do
-    local name, min, max, getv, setv = unpack(s)
-    local y = 10 + (i - 1) * 44
-
-    local label = Instance.new("TextLabel")
-    label.Size = UDim2.new(1, -20, 0, 16)
-    label.Position = UDim2.new(0, 10, 0, y)
-    label.BackgroundTransparency = 1
-    label.TextColor3 = Color3.new(1, 1, 1)
-    label.TextSize = 13
-    label.TextXAlignment = Enum.TextXAlignment.Left
-    label.Parent = sf
-
-    local bar = Instance.new("Frame")
-    bar.Size = UDim2.new(1, -30, 0, 14)
-    bar.Position = UDim2.new(0, 10, 0, y + 20)
-    bar.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-    bar.Parent = sf
-
-    local fill = Instance.new("Frame")
-    fill.BackgroundColor3 = Color3.fromRGB(0, 170, 255)
-    fill.BorderSizePixel = 0
-    fill.Parent = bar
-
-    local function set(alpha, apply)
-        alpha = math.clamp(alpha, 0, 1)
-        local v = min + (max - min) * alpha
-        if apply then
-            setv(v)
-            saved[name] = v
-        end
-        fill.Size = UDim2.new(alpha, 0, 1, 0)
-        label.Text = string.format("%s: %.2f", name, v)
-    end
-    set((getv() - min) / (max - min), false)
-    table.insert(refreshers, function() set((getv() - min) / (max - min), false) end)
-
-    local dragging = false
-    local function fromInput(input)
-        set((input.Position.X - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, true)
-    end
-    bar.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            uiDrag = true
-            sf.ScrollingEnabled = false
-            fromInput(input)
-        end
-    end)
-    UIS.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
-        or input.UserInputType == Enum.UserInputType.Touch) then
-            fromInput(input)
-        end
-    end)
-    UIS.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
-            uiDrag = false
-            sf.ScrollingEnabled = true
-        end
-    end)
-end
-
--- Tombol DOF (di bagian bawah menu)
 local function refreshAll()
-    for _, f in ipairs(refreshers) do f() end
+    for _, f in ipairs(refreshers) do pcall(f) end
 end
-
-local function mkPanelBtn(text, x, y, w)
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.new(0, w, 0, 30)
-    b.Position = UDim2.new(0, x, 0, y)
-    b.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
-    b.TextColor3 = Color3.new(1, 1, 1)
-    b.TextSize = 12
-    b.Text = text
-    b.Parent = sf
-    return b
-end
-
-local by = #S * 44 + 14
-local hdr = Instance.new("TextLabel")
-hdr.Size = UDim2.new(1, -20, 0, 16)
-hdr.Position = UDim2.new(0, 10, 0, by)
-hdr.BackgroundTransparency = 1
-hdr.TextColor3 = Color3.fromRGB(180, 220, 255)
-hdr.TextSize = 12
-hdr.TextXAlignment = Enum.TextXAlignment.Left
-hdr.Text = "Pengaturan DOF"
-hdr.Parent = sf
-
-local testBtn = mkPanelBtn("Tes Blur MAX", 10, by + 22, 100)
-testBtn.MouseButton1Click:Connect(function()
-    setDOF(1, 1, 0, 0)
-    refreshAll()
-end)
-
-local resetBtn = mkPanelBtn("Reset DOF", 118, by + 22, 100)
-resetBtn.MouseButton1Click:Connect(function()
-    setDOF(DOF_DEF.far, DOF_DEF.near, DOF_DEF.focus, DOF_DEF.radius)
-    refreshAll()
-end)
-
-local parentBtn = mkPanelBtn("Parent: " .. dofParentMode, 10, by + 58, 100)
-parentBtn.MouseButton1Click:Connect(function()
-    dofParentMode = (dofParentMode == "Lighting") and "Camera" or "Lighting"
-    dof.Parent = dofTarget()
-    setDOF(dofVals.far, dofVals.near, dofVals.focus, dofVals.radius)
-    parentBtn.Text = "Parent: " .. dofParentMode
-end)
-
-local lockBtn = mkPanelBtn("Kunci: ON", 118, by + 58, 100)
-lockBtn.BackgroundColor3 = Color3.fromRGB(0, 120, 60)
-lockBtn.MouseButton1Click:Connect(function()
-    dofLock = not dofLock
-    lockBtn.Text = "Kunci: " .. (dofLock and "ON" or "OFF")
-    lockBtn.BackgroundColor3 = dofLock and Color3.fromRGB(0, 120, 60) or Color3.fromRGB(50, 50, 50)
-end)
-
-local killBtn = mkPanelBtn("Matikan DOF lain", 10, by + 94, 208)
-killBtn.MouseButton1Click:Connect(function()
-    killOtherDOFs()
-    setDOF(dofVals.far, dofVals.near, dofVals.focus, dofVals.radius)
-end)
-
-local matBtn = mkPanelBtn("Material kilap: ON", 10, by + 130, 208)
-matBtn.MouseButton1Click:Connect(function()
-    wetMat = not wetMat
-    matBtn.Text = "Material kilap: " .. (wetMat and "ON" or "OFF")
-    needUpdate = true
-end)
-
-local texBtn = mkPanelBtn("Tekstur tembus: ON", 10, by + 166, 208)
-texBtn.MouseButton1Click:Connect(function()
-    wetTex = not wetTex
-    texBtn.Text = "Tekstur tembus: " .. (wetTex and "ON" or "OFF")
-    needUpdate = true
-end)
-
-local scopeBtn = mkPanelBtn("Cakupan: Lantai", 10, by + 202, 208)
-scopeBtn.MouseButton1Click:Connect(function()
-    wetAll = not wetAll
-    scopeBtn.Text = "Cakupan: " .. (wetAll and "Semua part" or "Lantai")
-    needRescan = true
-end)
-
-sf.CanvasSize = UDim2.new(0, 0, 0, by + 242)
 
 -- Worker lantai basah: scan sekali, lalu hanya memproses part baru (misalnya map baru)
 workspace.DescendantAdded:Connect(function(d)
@@ -448,7 +261,7 @@ workspace.DescendantAdded:Connect(function(d)
 end)
 
 task.spawn(function()
-    while sg.Parent do
+    while alive do
         pcall(function()
             if needRescan then
                 needRescan = false
@@ -513,29 +326,46 @@ end
 
 -- Skybox
 local skyFaces = {"SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp"}
-local skyStars, skyFacesCfg = nil, nil
+local SKY_PROPS = {"StarCount", "SunTextureId", "MoonTextureId", "SunAngularSize", "MoonAngularSize",
+                   "CelestialBodiesShown", "SkyboxOrientation"}
+local skyStars, skyFacesCfg, skyExtra = nil, nil, nil
 local skyOrig, mySky = nil, nil
 local atmCfg = nil
+local skyFxOn = true -- ikut terapkan efek bawaan aset skybox (bloom, atmosfer, dll)
+
+local function setSkyProp(sk, k, v)
+    pcall(function() sk[k] = v end)
+end
 
 local function snapshotSky(sk)
-    local t = {StarCount = sk.StarCount}
+    local t = {}
     for _, f in ipairs(skyFaces) do t[f] = sk[f] end
+    for _, p in ipairs(SKY_PROPS) do
+        local okp, v = pcall(function() return sk[p] end)
+        if okp then t[p] = v end
+    end
     return t
 end
 
 local function restoreSky()
     local sk = Lighting:FindFirstChildOfClass("Sky")
     if type(skyOrig) == "table" and sk then
-        sk.StarCount = skyOrig.StarCount
         for _, f in ipairs(skyFaces) do sk[f] = skyOrig[f] end
+        for _, p in ipairs(SKY_PROPS) do
+            if skyOrig[p] ~= nil then setSkyProp(sk, p, skyOrig[p]) end
+        end
     elseif skyOrig == false and mySky and mySky.Parent then
         mySky:Destroy()
     end
     skyOrig, mySky = nil, nil
 end
 
+local function skyWanted()
+    return skyStars ~= nil or skyFacesCfg ~= nil or skyExtra ~= nil
+end
+
 local function refreshSky()
-    if skyStars == nil and skyFacesCfg == nil then
+    if not skyWanted() then
         if skyOrig ~= nil then restoreSky() end
         return
     end
@@ -546,10 +376,17 @@ local function refreshSky()
         sk.Parent = Lighting
         mySky = sk
     end
-    if skyStars ~= nil then
-        sk.StarCount = skyStars
-    elseif type(skyOrig) == "table" then
-        sk.StarCount = skyOrig.StarCount
+    local want = {}
+    if skyExtra then
+        for k, v in pairs(skyExtra) do want[k] = v end
+    end
+    if skyStars ~= nil then want.StarCount = skyStars end
+    for _, p in ipairs(SKY_PROPS) do
+        if want[p] ~= nil then
+            setSkyProp(sk, p, want[p])
+        elseif type(skyOrig) == "table" and skyOrig[p] ~= nil then
+            setSkyProp(sk, p, skyOrig[p])
+        end
     end
     for i, f in ipairs(skyFaces) do
         if skyFacesCfg then
@@ -567,7 +404,7 @@ local function reapplyExtras()
             atm.Color = atmCfg.Color
             atm.Decay = atmCfg.Decay
         end
-        if skyStars ~= nil or skyFacesCfg ~= nil then refreshSky() end
+        if skyWanted() then refreshSky() end
     end)
 end
 
@@ -657,7 +494,43 @@ local SKYBOXES = {
 }
 local skyCache = {}
 
-local function loadSkyFaces(id)
+-- Baca efek (bloom, atmosfer, dll) yang ikut ada di dalam aset skybox
+local function readFx(pack, inst, seen)
+    local v = pack.fx.values
+    local function note(n) table.insert(pack.fx.names, n) end
+    if inst:IsA("BloomEffect") and not seen.bloom then
+        seen.bloom = true
+        note("Bloom")
+        v["Bloom"], v["Bloom Size"], v["Bloom Threshold"] = inst.Intensity, inst.Size, inst.Threshold
+    elseif inst:IsA("ColorCorrectionEffect") and not seen.cc then
+        seen.cc = true
+        note("ColorCorrection")
+        local t = inst.TintColor
+        v["Saturation"], v["Contrast"], v["Brightness"] = inst.Saturation, inst.Contrast, inst.Brightness
+        v["Tint R"], v["Tint G"], v["Tint B"] = t.R, t.G, t.B
+    elseif inst:IsA("SunRaysEffect") and not seen.rays then
+        seen.rays = true
+        note("SunRays")
+        v["Sun Rays"], v["Rays Spread"] = inst.Intensity, inst.Spread
+    elseif inst:IsA("DepthOfFieldEffect") and not seen.dof then
+        seen.dof = true
+        note("DepthOfField")
+        v["DOF Far"], v["DOF Near"] = inst.FarIntensity, inst.NearIntensity
+        v["DOF Focus Dist"], v["DOF Radius"] = inst.FocusDistance, inst.InFocusRadius
+    elseif inst:IsA("Atmosphere") and not seen.atm then
+        seen.atm = true
+        note("Atmosphere")
+        v["Fog Density"], v["Fog Haze"], v["Fog Offset"], v["Sun Glare"] = inst.Density, inst.Haze, inst.Offset, inst.Glare
+        pack.fx.atm = {Color = inst.Color, Decay = inst.Decay}
+    elseif inst:IsA("Clouds") and not seen.clouds then
+        seen.clouds = true
+        note("Clouds")
+        v["Cloud Cover"], v["Cloud Density"] = inst.Cover, inst.Density
+    end
+end
+
+-- Muat aset skybox: 6 gambar sisi + pengaturan Sky (matahari, bulan, bintang) + efek di dalamnya
+local function loadSkyPack(id)
     if skyCache[id] then return skyCache[id] end
 
     -- Coba beberapa cara memuat aset (tergantung dukungan executor)
@@ -677,45 +550,36 @@ local function loadSkyFaces(id)
     try("LoadAsset", function() return game:GetService("InsertService"):LoadAsset(id) end)
     if not objs then return nil, table.concat(errs, " | ") end
 
-    -- Cari objek Sky di dalam aset
-    local found
-    local kinds = {}
+    local pack = {faces = nil, sky = {}, fx = {values = {}, names = {}}}
+    local seen, kinds, foundSky = {}, {}, nil
     for _, o in ipairs(objs) do
-        if #kinds < 6 then table.insert(kinds, o.ClassName) end
-        if o:IsA("Sky") then found = o break end
-        local d = o:FindFirstChildWhichIsA("Sky", true)
-        if d then found = d break end
-        for _, c in ipairs(o:GetDescendants()) do
-            if #kinds < 6 then table.insert(kinds, c.ClassName) end
+        local list = {o}
+        for _, d in ipairs(o:GetDescendants()) do table.insert(list, d) end
+        for _, inst in ipairs(list) do
+            if #kinds < 6 then table.insert(kinds, inst.ClassName) end
+            if inst:IsA("Sky") and not foundSky then
+                foundSky = inst
+            else
+                pcall(readFx, pack, inst, seen)
+            end
         end
     end
 
-    local faces
-    if found then
-        faces = {}
-        for i, f in ipairs(skyFaces) do faces[i] = found[f] end
+    if foundSky then
+        pack.faces = {}
+        for i, f in ipairs(skyFaces) do pack.faces[i] = foundSky[f] end
+        for _, p in ipairs(SKY_PROPS) do
+            local okp, v = pcall(function() return foundSky[p] end)
+            if okp then pack.sky[p] = v end
+        end
     end
     for _, o in ipairs(objs) do pcall(function() o:Destroy() end) end
 
-    if not faces then
+    if not pack.faces then
         return nil, "aset termuat tapi tidak ada Sky. Isinya: " .. table.concat(kinds, ", ")
     end
-    skyCache[id] = faces
-    return faces
-end
-
-local function applySkyId(id, label)
-    if statusLbl then statusLbl.Text = "Memuat skybox " .. label .. "..." end
-    task.spawn(function()
-        local faces, err = loadSkyFaces(id)
-        if faces then
-            skyFacesCfg = faces
-            refreshSky()
-            if statusLbl then statusLbl.Text = "Skybox: " .. label end
-        elseif statusLbl then
-            statusLbl.Text = "Gagal (" .. label .. "): " .. err
-        end
-    end)
+    skyCache[id] = pack
+    return pack
 end
 
 local function setSlider(name, v, persist)
@@ -723,6 +587,33 @@ local function setSlider(name, v, persist)
     if not sl then return end
     pcall(sl[5], v)
     saved[name] = persist and v or nil
+end
+
+-- Pasang skybox dari aset Creator Store.
+-- withFx: ikut terapkan efek di dalam aset (bloom, atmosfer, dll); keepStars: pakai jumlah bintang dari preset
+local function applySkyId(id, label, withFx, keepStars)
+    if withFx == nil then withFx = skyFxOn end
+    if statusLbl then statusLbl.Text = "Memuat skybox " .. label .. "..." end
+    task.spawn(function()
+        local pack, err = loadSkyPack(id)
+        if not pack then
+            if statusLbl then statusLbl.Text = "Gagal (" .. label .. "): " .. tostring(err) end
+            return
+        end
+        skyFacesCfg = pack.faces
+        skyExtra = pack.sky
+        if not keepStars then skyStars = nil end
+        refreshSky()
+        local fxNote = ""
+        if withFx and #pack.fx.names > 0 then
+            for name, v in pairs(pack.fx.values) do setSlider(name, v, true) end
+            if pack.fx.atm then atmCfg = pack.fx.atm end
+            reapplyExtras()
+            refreshAll()
+            fxNote = " + " .. table.concat(pack.fx.names, ", ")
+        end
+        if statusLbl then statusLbl.Text = "Skybox: " .. label .. fxNote end
+    end)
 end
 
 local function applyPreset(p)
@@ -746,11 +637,12 @@ local function applyPreset(p)
     end
     skyStars = p.stars
     skyFacesCfg = nil
+    skyExtra = nil
     refreshSky()
     reapplyExtras()
     refreshAll()
     if statusLbl then statusLbl.Text = "Aktif: " .. p.name end
-    if p.skyId then applySkyId(p.skyId, p.name) end
+    if p.skyId then applySkyId(p.skyId, p.name, false, true) end
 end
 
 local function resetAll()
@@ -762,104 +654,48 @@ local function resetAll()
     end
     atmCfg = nil
     pcall(function() atm.Color = origAtm.Color; atm.Decay = origAtm.Decay end)
-    skyStars, skyFacesCfg = nil, nil
+    skyStars, skyFacesCfg, skyExtra = nil, nil, nil
     refreshSky()
     refreshAll()
     if statusLbl then statusLbl.Text = "Semua dikembalikan ke awal" end
 end
 
--- UI preset (tombol ★)
-local pf = Instance.new("ScrollingFrame")
-pf.Size = UDim2.new(0, 200, 0, 320)
-pf.Position = UDim2.new(0, 270, 0.2, 0)
-pf.ScrollBarThickness = 4
-pf.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
-pf.Visible = false
-pf.Parent = sg
-
-local pbtn = mkBtn("★", {0, 172}, {0.2, -42})
-pbtn.TextSize = 20
-pbtn.MouseButton1Click:Connect(function() pf.Visible = not pf.Visible end)
-
-local function pfLabel(text, y, h)
-    local l = Instance.new("TextLabel")
-    l.Size = UDim2.new(1, -20, 0, h)
-    l.Position = UDim2.new(0, 10, 0, y)
-    l.BackgroundTransparency = 1
-    l.TextColor3 = Color3.fromRGB(180, 220, 255)
-    l.TextSize = 12
-    l.TextWrapped = true
-    l.TextXAlignment = Enum.TextXAlignment.Left
-    l.TextYAlignment = Enum.TextYAlignment.Top
-    l.Text = text
-    l.Parent = pf
-    return l
+local function setStatus(t)
+    if statusLbl then statusLbl.Text = t end
 end
 
-local function pfBtn(text, y, color, fn)
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.new(1, -20, 0, 30)
-    b.Position = UDim2.new(0, 10, 0, y)
-    b.BackgroundColor3 = color or Color3.fromRGB(50, 50, 50)
-    b.TextColor3 = Color3.new(1, 1, 1)
-    b.TextSize = 13
-    b.Text = text
-    b.Parent = pf
-    b.MouseButton1Click:Connect(fn)
-    return b
-end
-
-statusLbl = pfLabel("Pilih preset", 6, 44)
-local py = 54
-for _, p in ipairs(PRESETS) do
-    pfBtn(p.name, py, nil, function() applyPreset(p) end)
-    py = py + 36
-end
-pfBtn("↺ Reset Semua", py + 4, Color3.fromRGB(140, 40, 40), resetAll)
-py = py + 50
-
-pfLabel("Skybox cepat:", py, 16)
-py = py + 20
-for _, sb in ipairs(SKYBOXES) do
-    pfBtn(sb[1], py, nil, function() applySkyId(sb[2], sb[1]) end)
-    py = py + 36
-end
-py = py + 4
-
-pfLabel("Skybox kustom: tempel 6 asset ID (Bk, Dn, Ft, Lf, Rt, Up)", py, 32)
-py = py + 36
-local skyBox = Instance.new("TextBox")
-skyBox.Size = UDim2.new(1, -20, 0, 30)
-skyBox.Position = UDim2.new(0, 10, 0, py)
-skyBox.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
-skyBox.TextColor3 = Color3.new(1, 1, 1)
-skyBox.PlaceholderText = "6 ID, pisah spasi/koma"
-skyBox.TextSize = 12
-skyBox.ClearTextOnFocus = false
-skyBox.Text = ""
-skyBox.Parent = pf
-py = py + 36
-
-pfBtn("Pasang Skybox", py, nil, function()
-    local ids = {}
-    for id in string.gmatch(skyBox.Text, "%d+") do
-        table.insert(ids, "rbxassetid://" .. id)
+-- Hasil tes skybox (diisi oleh UI)
+local logLbl
+local function setLog(t)
+    if logLbl then
+        logLbl.Text = t
+        logLbl.Visible = (t ~= "")
     end
-    if #ids == 6 then
-        skyFacesCfg = ids
-        refreshSky()
-        statusLbl.Text = "Skybox kustom dipasang"
-    else
-        statusLbl.Text = "Butuh 6 ID (kamu isi " .. #ids .. ")"
-    end
-end)
-py = py + 36
-pfBtn("Hapus Skybox Kustom", py, nil, function()
-    skyFacesCfg = nil
-    refreshSky()
-    statusLbl.Text = "Skybox kustom dihapus"
-end)
-pf.CanvasSize = UDim2.new(0, 0, 0, py + 46)
+end
+
+local function testAllSkies()
+    task.spawn(function()
+        local lines = {}
+        for _, sb in ipairs(SKYBOXES) do
+            setLog(table.concat(lines, "\n") .. (#lines > 0 and "\n" or "") .. "Memeriksa " .. sb[1] .. "...")
+            local pack, err = loadSkyPack(sb[2])
+            if pack then
+                local empty = 0
+                for _, f in ipairs(pack.faces) do
+                    if f == "" then empty = empty + 1 end
+                end
+                local info = "OK  " .. sb[1]
+                if empty > 0 then info = info .. " (" .. empty .. " sisi kosong)" end
+                if #pack.fx.names > 0 then info = info .. " | efek: " .. table.concat(pack.fx.names, ", ") end
+                table.insert(lines, info)
+            else
+                table.insert(lines, "GAGAL  " .. sb[1] .. ": " .. tostring(err))
+            end
+        end
+        setLog(table.concat(lines, "\n"))
+        setStatus("Tes skybox selesai")
+    end)
+end
 
 -- ===== Tahan banting saat ganti map =====
 -- Game sering menghapus/mengganti efek di Lighting saat ganti map. Script ini
@@ -919,7 +755,7 @@ local function maintain()
 end
 
 task.spawn(function()
-    while sg.Parent do
+    while alive do
         maintain()
         task.wait(0.25)
     end
@@ -931,7 +767,7 @@ workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
     task.defer(maintain)
 end)
 
--- FREECAM
+-- ===== FREECAM =====
 local fcOn = false
 local rmbDown = false
 local prevBehavior = Enum.MouseBehavior.Default
@@ -939,36 +775,14 @@ local pos, yaw, pitch = Vector3.zero, 0, 0
 local up, down = false, false
 local speeds = {0.5, 1, 2, 4}
 local si = 2
-
-local fcBtn  = mkBtn("🎥", {0, 62}, {0.2, -42})
-local spdBtn = mkBtn("Spd 1x", {0, 104}, {0.2, -42}, 64)
-local upBtn  = mkBtn("▲", {1, -60}, {0.5, -48})
-local dnBtn  = mkBtn("▼", {1, -60}, {0.5, 0})
-spdBtn.Visible, upBtn.Visible, dnBtn.Visible = false, false, false
-
--- Area putar kamera (setengah layar kanan, hanya aktif saat freecam menyala)
 local lookInput = nil
-local pad = Instance.new("Frame")
-pad.Size = UDim2.new(0.5, 0, 1, 0)
-pad.Position = UDim2.new(0.5, 0, 0, 0)
-pad.BackgroundTransparency = 1
-pad.Active = true
-pad.ZIndex = 0
-pad.Visible = false
-pad.Parent = sg
-pad.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.Touch and not lookInput then
-        lookInput = input
-    end
-end)
+local onFreecamUI -- diisi oleh UI
 
 local function setFreecam(on)
     fcOn = on
     local char = plr.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
-    spdBtn.Visible, upBtn.Visible, dnBtn.Visible = on, on, on
-    pad.Visible = on
     lookInput = nil
     if on then
         pos = cam.CFrame.Position
@@ -988,23 +802,10 @@ local function setFreecam(on)
         restore()
         task.delay(0.1, function() if not fcOn then restore() end end)
     end
+    if onFreecamUI then onFreecamUI(on) end
 end
 
-fcBtn.MouseButton1Click:Connect(function() setFreecam(not fcOn) end)
-spdBtn.MouseButton1Click:Connect(function()
-    si = si % #speeds + 1
-    spdBtn.Text = "Spd " .. speeds[si] .. "x"
-end)
-
-local function isPress(i)
-    return i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1
-end
-upBtn.InputBegan:Connect(function(i) if isPress(i) then up = true end end)
-upBtn.InputEnded:Connect(function() up = false end)
-dnBtn.InputBegan:Connect(function(i) if isPress(i) then down = true end end)
-dnBtn.InputEnded:Connect(function() down = false end)
-
--- Putar kamera: klik kanan + geser (PC) / geser setengah layar kanan (HP)
+-- Putar kamera di HP: geser jari di area kanan layar (lookInput diisi oleh UI)
 UIS.InputChanged:Connect(function(input)
     if fcOn and lookInput ~= nil and input == lookInput then
         yaw = yaw - input.Delta.X * 0.004
@@ -1044,11 +845,736 @@ RS.RenderStepped:Connect(function(dt)
     cam.CFrame = CFrame.new(pos) * CFrame.fromOrientation(pitch, yaw, 0)
 end)
 
+-- ===== CLONE OUTFIT (hanya terlihat di layarmu) =====
+local cloneState = {}   -- [Player] = {userId, origDesc, snap}
+local outfitAuto = true
+local outfitConns = {}
+local OUTFIT_CLASSES = {"Accessory", "Shirt", "Pants", "ShirtGraphic", "BodyColors"}
+
+local function isOutfitPiece(c)
+    for _, cls in ipairs(OUTFIT_CLASSES) do
+        if c:IsA(cls) then return true end
+    end
+    return false
+end
+
+local function resolveUserId(text)
+    text = string.match(text or "", "^%s*(.-)%s*$")
+    if text == "" then return nil, "Isi username atau User ID dulu" end
+    if string.match(text, "^%d+$") then return tonumber(text) end
+    local okk, id = pcall(function() return Players:GetUserIdFromNameAsync(text) end)
+    if okk and id then return id end
+    return nil, "Username tidak ditemukan"
+end
+
+local function applyOutfit(target, userId)
+    local char = target.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum then return false, "karakter target belum ada" end
+
+    local st = cloneState[target]
+    if not st then
+        st = {snap = {}}
+        cloneState[target] = st
+        pcall(function() st.origDesc = hum:GetAppliedDescription() end)
+        for _, c in ipairs(char:GetChildren()) do
+            if isOutfitPiece(c) then
+                local okc, cl = pcall(function() return c:Clone() end)
+                if okc and cl then table.insert(st.snap, cl) end
+            end
+        end
+    end
+    st.userId = userId
+
+    -- Cara utama: HumanoidDescription
+    local okd, desc = pcall(function() return Players:GetHumanoidDescriptionFromUserId(userId) end)
+    if okd and desc then
+        local oka = pcall(function() hum:ApplyDescription(desc) end)
+        if oka then return true end
+    end
+
+    -- Cadangan: pasang aksesori dan pakaian secara manual
+    local okm, model = pcall(function() return Players:GetCharacterAppearanceAsync(userId) end)
+    if not okm or not model then return false, "gagal mengambil data avatar" end
+    for _, c in ipairs(char:GetChildren()) do
+        if isOutfitPiece(c) then c:Destroy() end
+    end
+    for _, c in ipairs(model:GetChildren()) do
+        if c:IsA("Accessory") then
+            pcall(function() hum:AddAccessory(c) end)
+        elseif isOutfitPiece(c) then
+            c.Parent = char
+        end
+    end
+    return true
+end
+
+local function restoreOutfit(target)
+    local st = cloneState[target]
+    if not st then return false, "belum ada outfit yang diterapkan" end
+    cloneState[target] = nil
+    local char = target.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum then return true end
+    if st.origDesc then
+        local oka = pcall(function() hum:ApplyDescription(st.origDesc) end)
+        if oka then return true end
+    end
+    for _, c in ipairs(char:GetChildren()) do
+        if isOutfitPiece(c) then c:Destroy() end
+    end
+    for _, cl in ipairs(st.snap or {}) do
+        if cl:IsA("Accessory") then
+            pcall(function() hum:AddAccessory(cl) end)
+        else
+            cl.Parent = char
+        end
+    end
+    return true
+end
+
+-- Pasang ulang otomatis saat target respawn
+local function watchPlayer(p)
+    table.insert(outfitConns, p.CharacterAdded:Connect(function(char)
+        local st = cloneState[p]
+        if not (alive and outfitAuto and st and st.userId) then return end
+        task.spawn(function()
+            char:WaitForChild("Humanoid", 10)
+            task.wait(1)
+            local cur = cloneState[p]
+            if alive and outfitAuto and cur and cur.userId then
+                applyOutfit(p, cur.userId)
+            end
+        end)
+    end))
+end
+for _, p in ipairs(Players:GetPlayers()) do watchPlayer(p) end
+table.insert(outfitConns, Players.PlayerAdded:Connect(watchPlayer))
+table.insert(outfitConns, Players.PlayerRemoving:Connect(function(p) cloneState[p] = nil end))
+
+-- ===== UI =====
+local sg = Instance.new("ScreenGui")
+sg.Name = "VisualShaderUI"
+sg.ResetOnSpawn = false
+sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+do
+    local holder
+    local okh = pcall(function() holder = (gethui and gethui()) or game:GetService("CoreGui") end)
+    if not okh or not holder then holder = plr:WaitForChild("PlayerGui") end
+    sg.Parent = holder
+end
+
+-- Warna & font
+local C_BG     = Color3.fromRGB(20, 21, 26)
+local C_SURF   = Color3.fromRGB(30, 31, 38)
+local C_SURF2  = Color3.fromRGB(43, 45, 55)
+local C_TRACK  = Color3.fromRGB(58, 60, 72)
+local C_LINE   = Color3.fromRGB(62, 64, 78)
+local C_TEXT   = Color3.fromRGB(235, 236, 242)
+local C_MUTED  = Color3.fromRGB(145, 148, 164)
+local C_ACCENT = Color3.fromRGB(64, 148, 255)
+local C_DANGER = Color3.fromRGB(176, 62, 62)
+local FONT, FONT_B = Enum.Font.Gotham, Enum.Font.GothamBold
+
+local orders = setmetatable({}, {__mode = "k"})
+local function new(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do o[k] = v end
+    if parent then
+        if o:IsA("GuiObject") then
+            orders[parent] = (orders[parent] or 0) + 1
+            o.LayoutOrder = orders[parent]
+        end
+        o.Parent = parent
+    end
+    return o
+end
+local function corner(o, r) return new("UICorner", {CornerRadius = UDim.new(0, r or 6)}, o) end
+local function stroke(o, col) return new("UIStroke", {Color = col or C_LINE, Thickness = 1}, o) end
+
+-- Komponen
+local function mkHeader(parent, text)
+    return new("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Text = text,
+        TextColor3 = C_MUTED, TextSize = 11, Font = FONT_B,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Bottom,
+    }, parent)
+end
+
+local function mkNote(parent, text)
+    return new("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+        Text = text, TextColor3 = C_MUTED, TextSize = 11, Font = FONT, TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+    }, parent)
+end
+
+local function mkButton(parent, text, cb, kind)
+    local col = (kind == "primary" and C_ACCENT) or (kind == "danger" and C_DANGER) or C_SURF2
+    local b = new("TextButton", {
+        Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = col, Text = text,
+        TextColor3 = C_TEXT, TextSize = 12, Font = FONT_B, TextWrapped = true,
+    }, parent)
+    corner(b, 6)
+    b.MouseButton1Click:Connect(cb)
+    return b
+end
+
+local function mkGrid(parent, cols)
+    local g = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+    }, parent)
+    new("UIGridLayout", {
+        CellSize = UDim2.new(1 / cols, -(6 * (cols - 1)) / cols, 0, 30),
+        CellPadding = UDim2.fromOffset(6, 6),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, g)
+    return g
+end
+
+local function mkToggle(parent, text, init, cb)
+    local row = new("TextButton", {
+        Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = C_SURF2, Text = "", AutoButtonColor = false,
+    }, parent)
+    corner(row, 6)
+    new("TextLabel", {
+        Size = UDim2.new(1, -62, 1, 0), Position = UDim2.new(0, 10, 0, 0), BackgroundTransparency = 1,
+        Text = text, TextColor3 = C_TEXT, TextSize = 12, Font = FONT, TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    local sw = new("Frame", {
+        Size = UDim2.fromOffset(34, 18), Position = UDim2.new(1, -44, 0.5, -9), BorderSizePixel = 0,
+    }, row)
+    corner(sw, 9)
+    local knob = new("Frame", {
+        Size = UDim2.fromOffset(14, 14), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+    }, sw)
+    corner(knob, 7)
+    local state = init and true or false
+    local function render()
+        sw.BackgroundColor3 = state and C_ACCENT or C_TRACK
+        knob.Position = state and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
+    end
+    render()
+    row.MouseButton1Click:Connect(function()
+        state = not state
+        render()
+        cb(state)
+    end)
+    return function(v) state = v and true or false; render() end
+end
+
+local function mkPage(content)
+    local p = new("ScrollingFrame", {
+        Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0,
+        ScrollBarThickness = 3, ScrollBarImageColor3 = C_TRACK,
+        CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollingDirection = Enum.ScrollingDirection.Y, Visible = false,
+    }, content)
+    new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, p)
+    new("UIPadding", {
+        PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 12),
+        PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 12),
+    }, p)
+    return p
+end
+
+local function mkBox(parent, placeholder)
+    local b = new("TextBox", {
+        Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = C_SURF2, Text = "", PlaceholderText = placeholder,
+        PlaceholderColor3 = C_MUTED, TextColor3 = C_TEXT, TextSize = 12, Font = FONT,
+        ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left,
+    }, parent)
+    corner(b, 6)
+    new("UIPadding", {PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, b)
+    return b
+end
+
+-- Nama tampilan slider
+local DISPLAY = {
+    Saturation = "Saturasi", Contrast = "Kontras", Brightness = "Kecerahan",
+    ["Tint R"] = "Tint merah", ["Tint G"] = "Tint hijau", ["Tint B"] = "Tint biru",
+    ["Time of Day"] = "Jam (waktu)", ["Sun Brightness"] = "Kecerahan matahari", Exposure = "Eksposur",
+    ["Sun Glare"] = "Kilau matahari", ["Sun Rays"] = "Sinar matahari", ["Rays Spread"] = "Sebaran sinar",
+    Bloom = "Bloom (glow)", ["Bloom Size"] = "Ukuran bloom", ["Bloom Threshold"] = "Ambang bloom",
+    ["DOF Far"] = "Blur jauh", ["DOF Near"] = "Blur dekat",
+    ["DOF Focus Dist"] = "Jarak fokus", ["DOF Radius"] = "Radius fokus",
+    ["Fog Density"] = "Kepadatan kabut", ["Fog Haze"] = "Haze", ["Fog Offset"] = "Jarak awal kabut",
+    ["Cloud Cover"] = "Cakupan awan", ["Cloud Density"] = "Kepadatan awan",
+    ["Lantai Basah"] = "Intensitas lantai basah",
+}
+
+local function fmt(v)
+    local a = math.abs(v)
+    if a >= 100 then return string.format("%.0f", v) end
+    if a >= 10 then return string.format("%.1f", v) end
+    return string.format("%.2f", v)
+end
+
+-- Slider (satu handler global untuk semua slider)
+local activeDrag = nil
+local function mkSlider(page, sl)
+    local name, min, max, getv, setv = sl[1], sl[2], sl[3], sl[4], sl[5]
+    local row = new("Frame", {Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1}, page)
+    new("TextLabel", {
+        Size = UDim2.new(0.72, 0, 0, 16), BackgroundTransparency = 1, Text = DISPLAY[name] or name,
+        TextColor3 = C_TEXT, TextSize = 12, Font = FONT, TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    local val = new("TextLabel", {
+        Size = UDim2.new(0.28, 0, 0, 16), Position = UDim2.new(0.72, 0, 0, 0), BackgroundTransparency = 1,
+        TextColor3 = C_MUTED, TextSize = 12, Font = FONT, TextXAlignment = Enum.TextXAlignment.Right,
+    }, row)
+    local hit = new("TextButton", {
+        Size = UDim2.new(1, 0, 0, 22), Position = UDim2.new(0, 0, 0, 18),
+        BackgroundTransparency = 1, Text = "", AutoButtonColor = false,
+    }, row)
+    local track = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 6), Position = UDim2.new(0, 0, 0.5, -3),
+        BackgroundColor3 = C_TRACK, BorderSizePixel = 0,
+    }, hit)
+    corner(track, 3)
+    local fill = new("Frame", {Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = C_ACCENT, BorderSizePixel = 0}, track)
+    corner(fill, 3)
+    local knob = new("Frame", {
+        Size = UDim2.fromOffset(14, 14), AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0, 0, 0.5, 0), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+    }, track)
+    corner(knob, 7)
+
+    local function draw(alpha, shown)
+        alpha = math.clamp(alpha, 0, 1)
+        fill.Size = UDim2.new(alpha, 0, 1, 0)
+        knob.Position = UDim2.new(alpha, 0, 0.5, 0)
+        val.Text = fmt(shown)
+    end
+    local function refresh()
+        local okv, cur = pcall(getv)
+        if okv and type(cur) == "number" then draw((cur - min) / (max - min), cur) end
+    end
+    refresh()
+    table.insert(refreshers, refresh)
+
+    local function fromInput(input)
+        local alpha = math.clamp((input.Position.X - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+        local v = min + (max - min) * alpha
+        setv(v)
+        saved[name] = v
+        draw(alpha, v)
+    end
+    hit.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            activeDrag = {input = input, page = page, fn = fromInput}
+            page.ScrollingEnabled = false
+            fromInput(input)
+        end
+    end)
+end
+
+-- Jendela utama
+local vp = cam.ViewportSize
+local W = math.clamp(vp.X - 24, 270, 330)
+local H = math.clamp(vp.Y - 100, 250, 390)
+local win = new("Frame", {
+    Size = UDim2.fromOffset(W, H), Position = UDim2.fromOffset(12, 54),
+    BackgroundColor3 = C_BG, BorderSizePixel = 0, ClipsDescendants = true,
+}, sg)
+corner(win, 10)
+stroke(win)
+
+local header = new("Frame", {Size = UDim2.new(1, 0, 0, 60), BackgroundColor3 = C_SURF, BorderSizePixel = 0}, win)
+local titleBar = new("Frame", {Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Active = true}, header)
+new("TextLabel", {
+    Size = UDim2.new(1, -50, 1, 0), Position = UDim2.new(0, 12, 0, 0), BackgroundTransparency = 1,
+    Text = "Visual Shader", TextColor3 = C_TEXT, TextSize = 13, Font = FONT_B,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, titleBar)
+local minBtn = new("TextButton", {
+    Size = UDim2.fromOffset(28, 22), Position = UDim2.new(1, -36, 0, 5), BackgroundColor3 = C_SURF2,
+    Text = "–", TextColor3 = C_TEXT, TextSize = 14, Font = FONT_B,
+}, titleBar)
+corner(minBtn, 6)
+
+local tabRow = new("Frame", {Size = UDim2.new(1, 0, 0, 28), Position = UDim2.new(0, 0, 0, 32), BackgroundTransparency = 1}, header)
+local content = new("Frame", {
+    Size = UDim2.new(1, 0, 1, -84), Position = UDim2.new(0, 0, 0, 62), BackgroundTransparency = 1, ClipsDescendants = true,
+}, win)
+statusLbl = new("TextLabel", {
+    Size = UDim2.new(1, -20, 0, 20), Position = UDim2.new(0, 10, 1, -22), BackgroundTransparency = 1,
+    Text = "Siap", TextColor3 = Color3.fromRGB(150, 200, 255), TextSize = 11, Font = FONT,
+    TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+}, win)
+
+local pages, tabBtns, tabBars = {}, {}, {}
+local function showTab(name)
+    for n, p in pairs(pages) do p.Visible = (n == name) end
+    for n, b in pairs(tabBtns) do
+        b.TextColor3 = (n == name) and C_TEXT or C_MUTED
+        tabBars[n].Visible = (n == name)
+    end
+end
+local TABS = {"Visual", "Preset", "Skybox", "Kamera", "Outfit"}
+for i, name in ipairs(TABS) do
+    pages[name] = mkPage(content)
+    local b = new("TextButton", {
+        Size = UDim2.new(1 / #TABS, 0, 1, 0), Position = UDim2.new((i - 1) / #TABS, 0, 0, 0),
+        BackgroundTransparency = 1, Text = name, TextSize = 12, Font = FONT_B, TextColor3 = C_MUTED,
+    }, tabRow)
+    tabBtns[name] = b
+    tabBars[name] = new("Frame", {
+        Size = UDim2.new(0.5, 0, 0, 2), Position = UDim2.new(0.25, 0, 1, -2),
+        BackgroundColor3 = C_ACCENT, BorderSizePixel = 0, Visible = false,
+    }, b)
+    b.MouseButton1Click:Connect(function() showTab(name) end)
+end
+
+local collapsed = false
+minBtn.MouseButton1Click:Connect(function()
+    collapsed = not collapsed
+    win.Size = UDim2.fromOffset(W, collapsed and 32 or H)
+    tabRow.Visible, content.Visible, statusLbl.Visible = not collapsed, not collapsed, not collapsed
+    header.Size = UDim2.new(1, 0, 0, collapsed and 32 or 60)
+    minBtn.Text = collapsed and "+" or "–"
+end)
+
+-- Tombol buka/tutup jendela
+local toggleBtn = new("TextButton", {
+    Size = UDim2.fromOffset(36, 36), Position = UDim2.fromOffset(12, 10), BackgroundColor3 = C_SURF,
+    Text = "VS", TextColor3 = C_ACCENT, TextSize = 13, Font = FONT_B,
+}, sg)
+corner(toggleBtn, 18)
+stroke(toggleBtn)
+toggleBtn.MouseButton1Click:Connect(function() win.Visible = not win.Visible end)
+UIS.InputBegan:Connect(function(input, gpe)
+    if alive and not gpe and input.KeyCode == Enum.KeyCode.RightShift then win.Visible = not win.Visible end
+end)
+
+-- Geser jendela lewat bilah judul + handler global slider
+local winDrag = nil
+titleBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        winDrag = {input = input, start = input.Position, pos = win.Position}
+    end
+end)
+UIS.InputChanged:Connect(function(input)
+    if not alive then return end
+    local function matches(d)
+        return input == d.input
+            or (input.UserInputType == Enum.UserInputType.MouseMovement
+                and d.input.UserInputType == Enum.UserInputType.MouseButton1)
+    end
+    if activeDrag and matches(activeDrag) then activeDrag.fn(input) end
+    if winDrag and matches(winDrag) then
+        local d = input.Position - winDrag.start
+        win.Position = UDim2.new(winDrag.pos.X.Scale, winDrag.pos.X.Offset + d.X,
+                                 winDrag.pos.Y.Scale, winDrag.pos.Y.Offset + d.Y)
+    end
+end)
+UIS.InputEnded:Connect(function(input)
+    local function ends(d)
+        return input == d.input
+            or (input.UserInputType == Enum.UserInputType.MouseButton1
+                and d.input.UserInputType == Enum.UserInputType.MouseButton1)
+    end
+    if activeDrag and ends(activeDrag) then
+        activeDrag.page.ScrollingEnabled = true
+        activeDrag = nil
+    end
+    if winDrag and ends(winDrag) then winDrag = nil end
+end)
+
+-- ===== Tab Visual =====
+local vpage = pages["Visual"]
+local SECTIONS = {
+    {"Warna", {"Saturation", "Contrast", "Brightness", "Tint R", "Tint G", "Tint B"}},
+    {"Matahari dan cahaya", {"Time of Day", "Sun Brightness", "Exposure", "Sun Glare", "Sun Rays",
+                             "Rays Spread", "Bloom", "Bloom Size", "Bloom Threshold"}},
+    {"Fokus (DOF)", {"DOF Far", "DOF Near", "DOF Focus Dist", "DOF Radius"}, function(p)
+        local g = mkGrid(p, 2)
+        mkButton(g, "Tes blur maksimal", function()
+            setDOF(1, 1, 0, 0)
+            refreshAll()
+            setStatus("DOF diatur ke blur maksimal")
+        end)
+        mkButton(g, "Reset DOF", function()
+            setDOF(DOF_DEF.far, DOF_DEF.near, DOF_DEF.focus, DOF_DEF.radius)
+            refreshAll()
+        end)
+        mkToggle(p, "Kunci DOF (lawan reset dari game)", dofLock, function(v) dofLock = v end)
+        mkToggle(p, "Pasang DOF di Camera", dofParentMode == "Camera", function(v)
+            dofParentMode = v and "Camera" or "Lighting"
+            dof.Parent = dofTarget()
+            setDOF(dofVals.far, dofVals.near, dofVals.focus, dofVals.radius)
+        end)
+    end},
+    {"Kabut dan awan", {"Fog Density", "Fog Haze", "Fog Offset", "Cloud Cover", "Cloud Density"}},
+    {"Lantai basah", {"Lantai Basah"}, function(p)
+        mkToggle(p, "Material kilap", wetMat, function(v) wetMat = v; needUpdate = true end)
+        mkToggle(p, "Tekstur tembus", wetTex, function(v) wetTex = v; needUpdate = true end)
+        mkToggle(p, "Semua part (bukan hanya lantai)", wetAll, function(v) wetAll = v; needRescan = true end)
+    end},
+}
+for _, sec in ipairs(SECTIONS) do
+    mkHeader(vpage, sec[1])
+    for _, nm in ipairs(sec[2]) do
+        if byName[nm] then mkSlider(vpage, byName[nm]) end
+    end
+    if sec[3] then sec[3](vpage) end
+end
+mkHeader(vpage, "Lainnya")
+mkButton(vpage, "Reset semua ke awal", resetAll, "danger")
+
+-- ===== Tab Preset =====
+local ppage = pages["Preset"]
+mkHeader(ppage, "Preset")
+local pg = mkGrid(ppage, 2)
+for _, pr in ipairs(PRESETS) do
+    mkButton(pg, pr.name, function() applyPreset(pr) end)
+end
+mkButton(ppage, "Reset semua ke awal", resetAll, "danger")
+
+-- ===== Tab Skybox =====
+local spage = pages["Skybox"]
+mkHeader(spage, "Skybox siap pakai")
+local sgrid = mkGrid(spage, 2)
+for _, sb in ipairs(SKYBOXES) do
+    mkButton(sgrid, sb[1], function() applySkyId(sb[2], sb[1]) end)
+end
+mkToggle(spage, "Ikut pasang efek bawaan skybox", skyFxOn, function(v) skyFxOn = v end)
+mkNote(spage, "Kalau aset skybox juga berisi pengaturan matahari, bulan, bintang, Bloom, ColorCorrection, SunRays, Atmosphere, awan, atau DOF, semuanya ikut dipasang otomatis dan slider ikut bergeser. Matikan sakelar ini kalau hanya mau langitnya.")
+local sgrid2 = mkGrid(spage, 2)
+mkButton(sgrid2, "Tes semua skybox", testAllSkies)
+mkButton(sgrid2, "Hapus skybox", function()
+    skyFacesCfg, skyExtra = nil, nil
+    refreshSky()
+    setStatus("Skybox dikembalikan")
+end)
+logLbl = new("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = C_SURF,
+    Text = "", TextColor3 = C_MUTED, TextSize = 11, Font = FONT, TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Visible = false,
+}, spage)
+corner(logLbl, 6)
+new("UIPadding", {
+    PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6),
+}, logLbl)
+
+mkHeader(spage, "Skybox kustom (6 sisi)")
+mkNote(spage, "Isi satu kotak untuk satu sisi. Urutannya sama seperti di Properties Studio: SkyboxBk, SkyboxDn, SkyboxFt, SkyboxLf, SkyboxRt, SkyboxUp. Kamu juga bisa menempel 6 ID sekaligus (dipisah spasi atau koma) di kotak mana saja, nanti terbagi ke 6 kotak sesuai urutan.")
+
+local FACE_UI = {
+    {"1. Belakang (Bk)", "Bk"},
+    {"2. Bawah (Dn)", "Dn"},
+    {"3. Depan (Ft)", "Ft"},
+    {"4. Kiri (Lf)", "Lf"},
+    {"5. Kanan (Rt)", "Rt"},
+    {"6. Atas (Up)", "Up"},
+}
+local faceBoxes = {}
+
+local function firstId(text)
+    return string.match(text or "", "%d+")
+end
+
+local function mkField(parent, labelText, placeholder)
+    local row = new("Frame", {Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1}, parent)
+    local lbl = new("TextLabel", {
+        Size = UDim2.new(0.42, 0, 1, 0), BackgroundTransparency = 1, Text = labelText,
+        TextColor3 = C_MUTED, TextSize = 12, Font = FONT, TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    local box = new("TextBox", {
+        Size = UDim2.new(0.58, -6, 1, 0), Position = UDim2.new(0.42, 6, 0, 0), BackgroundColor3 = C_SURF2,
+        Text = "", PlaceholderText = placeholder, PlaceholderColor3 = C_MUTED, TextColor3 = C_TEXT,
+        TextSize = 12, Font = FONT, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    corner(box, 6)
+    new("UIPadding", {PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8)}, box)
+    box:GetPropertyChangedSignal("Text"):Connect(function()
+        lbl.TextColor3 = firstId(box.Text) and C_ACCENT or C_MUTED
+    end)
+    return box
+end
+
+for i, f in ipairs(FACE_UI) do
+    local box = mkField(spage, f[1], "asset ID")
+    faceBoxes[i] = box
+    box.FocusLost:Connect(function()
+        local nums = {}
+        for n in string.gmatch(box.Text, "%d+") do table.insert(nums, n) end
+        if #nums == 6 then
+            for k = 1, 6 do faceBoxes[k].Text = nums[k] end
+        elseif #nums >= 1 then
+            box.Text = nums[1]
+        end
+    end)
+end
+
+mkHeader(spage, "Matahari dan bulan (opsional)")
+local sunBox = mkField(spage, "Matahari", "asset ID")
+local moonBox = mkField(spage, "Bulan", "asset ID")
+
+local cgrid = mkGrid(spage, 2)
+mkButton(cgrid, "Pasang kustom", function()
+    local ids, missing = {}, {}
+    for i, f in ipairs(FACE_UI) do
+        local id = firstId(faceBoxes[i].Text)
+        if id then ids[i] = "rbxassetid://" .. id else table.insert(missing, f[2]) end
+    end
+    local extra = {}
+    local sunId, moonId = firstId(sunBox.Text), firstId(moonBox.Text)
+    if sunId then extra.SunTextureId = "rbxassetid://" .. sunId end
+    if moonId then extra.MoonTextureId = "rbxassetid://" .. moonId end
+
+    if #missing > 0 and #missing < 6 then
+        setStatus("Sisi belum diisi: " .. table.concat(missing, ", "))
+        return
+    end
+    skyFacesCfg = (#missing == 0) and ids or nil
+    skyExtra = next(extra) and extra or nil
+    if skyFacesCfg == nil and skyExtra == nil then
+        setStatus("Semua kotak masih kosong")
+        return
+    end
+    refreshSky()
+    setStatus("Skybox kustom dipasang")
+end, "primary")
+mkButton(cgrid, "Kosongkan kotak", function()
+    for _, b in ipairs(faceBoxes) do b.Text = "" end
+    sunBox.Text, moonBox.Text = "", ""
+end)
+
+-- ===== Tab Kamera =====
+local kpage = pages["Kamera"]
+local fcSet
+mkHeader(kpage, "Freecam")
+fcSet = mkToggle(kpage, "Aktifkan freecam", false, function(v) setFreecam(v) end)
+mkHeader(kpage, "Kecepatan")
+local spGrid = mkGrid(kpage, 4)
+local speedBtns = {}
+local function renderSpeed()
+    for i, b in ipairs(speedBtns) do
+        b.BackgroundColor3 = (i == si) and C_ACCENT or C_SURF2
+    end
+end
+for i, sp in ipairs(speeds) do
+    speedBtns[i] = mkButton(spGrid, sp .. "x", function() si = i; renderSpeed() end)
+end
+renderSpeed()
+mkNote(kpage, "PC: WASD untuk gerak, E/Q naik-turun, Shift ngebut, klik kanan + geser mouse untuk menengok.\nHP: joystick untuk gerak, geser jari di sisi kanan layar untuk menengok, tombol bulat di kanan untuk naik-turun.")
+
+-- Kontrol layar untuk freecam
+local function mkFloat(text, y)
+    local b = new("TextButton", {
+        Size = UDim2.fromOffset(46, 46), Position = UDim2.new(1, -62, 0.5, y), BackgroundColor3 = C_SURF,
+        Text = text, TextColor3 = C_TEXT, TextSize = 18, Font = FONT_B, AutoButtonColor = false, Visible = false,
+    }, sg)
+    corner(b, 23)
+    stroke(b)
+    return b
+end
+local upBtn, dnBtn = mkFloat("▲", -52), mkFloat("▼", 6)
+local function isPress(i)
+    return i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1
+end
+upBtn.InputBegan:Connect(function(i) if isPress(i) then up = true end end)
+upBtn.InputEnded:Connect(function() up = false end)
+dnBtn.InputBegan:Connect(function(i) if isPress(i) then down = true end end)
+dnBtn.InputEnded:Connect(function() down = false end)
+
+local pad = new("Frame", {
+    Size = UDim2.new(0.5, 0, 1, 0), Position = UDim2.new(0.5, 0, 0, 0), BackgroundTransparency = 1,
+    Active = true, ZIndex = 0, Visible = false,
+}, sg)
+pad.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch and not lookInput then lookInput = input end
+end)
+
+onFreecamUI = function(on)
+    upBtn.Visible, dnBtn.Visible, pad.Visible = on, on, on
+    if fcSet then fcSet(on) end
+end
+
+-- ===== Tab Outfit =====
+local opage = pages["Outfit"]
+local selectedTarget = plr
+
+mkHeader(opage, "Sumber outfit")
+local srcBox = mkBox(opage, "Username atau User ID")
+mkButton(opage, "Pakai akunku sendiri", function() srcBox.Text = plr.Name end)
+
+mkHeader(opage, "Target (pemain di server)")
+local listFrame = new("Frame", {
+    Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+}, opage)
+new("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, listFrame)
+
+local function refreshPlayers()
+    if not alive then return end
+    pcall(function()
+        for _, c in ipairs(listFrame:GetChildren()) do
+            if c:IsA("TextButton") then c:Destroy() end
+        end
+        orders[listFrame] = 0
+        if not (selectedTarget and selectedTarget.Parent) then selectedTarget = plr end
+        for _, p in ipairs(Players:GetPlayers()) do
+            local isSel = (p == selectedTarget)
+            local label = (p == plr) and (p.Name .. " (kamu)") or (p.DisplayName .. " (@" .. p.Name .. ")")
+            local b = new("TextButton", {
+                Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = isSel and C_ACCENT or C_SURF2,
+                Text = label, TextColor3 = C_TEXT, TextSize = 12, Font = FONT,
+                TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+            }, listFrame)
+            corner(b, 6)
+            new("UIPadding", {PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, b)
+            b.MouseButton1Click:Connect(function()
+                selectedTarget = p
+                refreshPlayers()
+            end)
+        end
+    end)
+end
+refreshPlayers()
+table.insert(outfitConns, Players.PlayerAdded:Connect(function() task.defer(refreshPlayers) end))
+table.insert(outfitConns, Players.PlayerRemoving:Connect(function() task.defer(refreshPlayers) end))
+
+mkHeader(opage, "Aksi")
+local og = mkGrid(opage, 2)
+mkButton(og, "Terapkan", function()
+    task.spawn(function()
+        local userId, err = resolveUserId(srcBox.Text)
+        if not userId then setStatus(err) return end
+        local target = selectedTarget
+        if not (target and target.Parent) then setStatus("Pilih target dulu") return end
+        setStatus("Mengambil avatar...")
+        local okk, e = applyOutfit(target, userId)
+        if okk then
+            setStatus("Outfit dipasang ke " .. target.Name)
+        else
+            setStatus("Gagal: " .. tostring(e))
+        end
+    end)
+end, "primary")
+mkButton(og, "Kembalikan", function()
+    task.spawn(function()
+        local target = selectedTarget
+        if not target then return end
+        local okk, e = restoreOutfit(target)
+        setStatus(okk and ("Tampilan " .. target.Name .. " dikembalikan") or tostring(e))
+    end)
+end, "danger")
+mkToggle(opage, "Terapkan ulang saat respawn", outfitAuto, function(v) outfitAuto = v end)
+mkNote(opage, "Hanya terlihat di layarmu. Pemain lain tetap melihat outfit aslinya.")
+
+showTab("Visual")
+
 -- Dipanggil otomatis kalau script ini dijalankan lagi (membersihkan instance lama)
 env.__VisualShaderCleanup = function()
     alive = false
     pcall(resetAll)
     pcall(wetRestore)
+    pcall(function() for p in pairs(cloneState) do restoreOutfit(p) end end)
+    for _, c in ipairs(outfitConns) do pcall(function() c:Disconnect() end) end
     pcall(function() if fcOn then setFreecam(false) end end)
     pcall(function() sg:Destroy() end)
 end
