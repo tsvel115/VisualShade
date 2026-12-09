@@ -165,7 +165,8 @@ add("Cloud Density", 0, 1, "clouds", "Density")
 local wet, wetMat, wetTex = 0, true, true
 local wetScanned, needScan, needUpdate, needRescan = false, false, false, false
 local wetAll = false -- false = hanya lantai, true = semua part besar
-local floors = setmetatable({}, {__mode = "k"}) -- part -> {Reflectance asli, Material asli}
+local floors = env.__VS_FLOORS or {} -- part -> {Reflectance asli, Material asli, {tekstur}}
+env.__VS_FLOORS = floors -- dibagi antar instance supaya nilai asli tidak hilang saat script dijalankan ulang
 local pendingParts = {}
 
 -- Mode "Lantai": part yang salah satu sumbunya tegak, dengan sisi datar >= 4 stud
@@ -235,15 +236,17 @@ end
 
 local function wetRestore()
     for p, o in pairs(floors) do
-        if p.Parent then
-            p.Reflectance = o[1]
-            p.Material = o[2]
-        end
-        for c, t0 in pairs(o[3]) do
-            if c.Parent then c.Transparency = t0 end
-        end
+        pcall(function()
+            if p.Parent then
+                p.Reflectance = o[1]
+                p.Material = o[2]
+            end
+            for c, t0 in pairs(o[3]) do
+                if c.Parent then c.Transparency = t0 end
+            end
+        end)
+        floors[p] = nil
     end
-    table.clear(floors)
     wetScanned = false
 end
 
@@ -260,6 +263,7 @@ workspace.DescendantAdded:Connect(function(d)
     if alive and wet > 0 and d:IsA("BasePart") then table.insert(pendingParts, d) end
 end)
 
+local wetCycle = 0
 task.spawn(function()
     while alive do
         pcall(function()
@@ -269,7 +273,7 @@ task.spawn(function()
                 if wet > 0 then needScan = true end
             end
             if wet <= 0 then
-                if wetScanned then wetRestore() end
+                if wetScanned or next(floors) ~= nil then wetRestore() end
                 needScan, needUpdate = false, false
             elseif needScan then
                 needScan, needUpdate, wetScanned = false, false, true
@@ -282,7 +286,13 @@ task.spawn(function()
             elseif needUpdate then
                 needUpdate = false
                 for p, o in pairs(floors) do
-                    if p.Parent then applyWet(p, o) end
+                    if p.Parent then applyWet(p, o) else floors[p] = nil end
+                end
+            end
+            wetCycle = wetCycle + 1
+            if wetCycle % 20 == 0 then
+                for p in pairs(floors) do
+                    if not p.Parent then floors[p] = nil end
                 end
             end
             if wet > 0 and #pendingParts > 0 then
@@ -646,6 +656,7 @@ local function applyPreset(p)
 end
 
 local function resetAll()
+    needUpdate = true
     for _, sl in ipairs(S) do
         local name = sl[1]
         saved[name] = nil
@@ -860,7 +871,10 @@ end
 
 local function resolveUserId(text)
     text = string.match(text or "", "^%s*(.-)%s*$")
+    text = (string.gsub(text, "^@", ""))
     if text == "" then return nil, "Isi username atau User ID dulu" end
+    local fromUrl = string.match(text, "/users/(%d+)")
+    if fromUrl then return tonumber(fromUrl) end
     if string.match(text, "^%d+$") then return tonumber(text) end
     local okk, id = pcall(function() return Players:GetUserIdFromNameAsync(text) end)
     if okk and id then return id end
@@ -1313,6 +1327,13 @@ local SECTIONS = {
         mkToggle(p, "Material kilap", wetMat, function(v) wetMat = v; needUpdate = true end)
         mkToggle(p, "Tekstur tembus", wetTex, function(v) wetTex = v; needUpdate = true end)
         mkToggle(p, "Semua part (bukan hanya lantai)", wetAll, function(v) wetAll = v; needRescan = true end)
+        mkButton(p, "Pulihkan lantai sekarang", function()
+            setWet(0)
+            saved["Lantai Basah"] = nil
+            needRescan = true
+            refreshAll()
+            setStatus("Lantai dipulihkan")
+        end)
     end},
 }
 for _, sec in ipairs(SECTIONS) do
@@ -1499,11 +1520,46 @@ end
 local opage = pages["Outfit"]
 local selectedTarget = plr
 
-mkHeader(opage, "Sumber outfit")
-local srcBox = mkBox(opage, "Username atau User ID")
-mkButton(opage, "Pakai akunku sendiri", function() srcBox.Text = plr.Name end)
+mkHeader(opage, "Sumber outfit (siapa saja di Roblox)")
+local srcBox = mkBox(opage, "Username, User ID, atau link profil")
+mkNote(opage, "Akun sumber tidak harus ada di server ini dan tidak perlu join dulu. Cukup tulis username-nya, User ID-nya, atau tempel link profilnya.")
+local checkSource
+local srcGrid = mkGrid(opage, 2)
+mkButton(srcGrid, "Cek akun", function() if checkSource then checkSource() end end)
+mkButton(srcGrid, "Pakai akunku", function() srcBox.Text = plr.Name end)
+local previewRow = new("Frame", {Size = UDim2.new(1, 0, 0, 56), BackgroundColor3 = C_SURF, Visible = false}, opage)
+corner(previewRow, 8)
+local previewImg = new("ImageLabel", {
+    Size = UDim2.fromOffset(44, 44), Position = UDim2.new(0, 6, 0.5, -22),
+    BackgroundColor3 = C_SURF2, BorderSizePixel = 0, Image = "",
+}, previewRow)
+corner(previewImg, 8)
+local previewTxt = new("TextLabel", {
+    Size = UDim2.new(1, -62, 1, 0), Position = UDim2.new(0, 58, 0, 0), BackgroundTransparency = 1,
+    Text = "", TextColor3 = C_TEXT, TextSize = 12, Font = FONT, TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, previewRow)
+checkSource = function()
+    task.spawn(function()
+        local userId, err = resolveUserId(srcBox.Text)
+        if not userId then
+            previewRow.Visible = false
+            setStatus(err)
+            return
+        end
+        setStatus("Memeriksa akun...")
+        local okn, name = pcall(function() return Players:GetNameFromUserIdAsync(userId) end)
+        local okt, img = pcall(function()
+            return (Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.AvatarBust, Enum.ThumbnailSize.Size100x100))
+        end)
+        previewImg.Image = (okt and img) or ""
+        previewTxt.Text = (okn and ("@" .. name) or "Nama tidak diketahui") .. "\nUser ID " .. userId
+        previewRow.Visible = true
+        setStatus(okn and ("Akun ditemukan: " .. name) or "Akun belum bisa dipastikan")
+    end)
+end
 
-mkHeader(opage, "Target (pemain di server)")
+mkHeader(opage, "Target (harus ada di server ini)")
 local listFrame = new("Frame", {
     Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
 }, opage)
