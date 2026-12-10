@@ -487,6 +487,27 @@ local PRESETS = {
           ["Sun Rays"] = 0.4, ["Rays Spread"] = 0.9, ["Sun Glare"] = 3,
           ["Fog Density"] = 0.25, ["Fog Haze"] = 2},
      atm = {C(255, 160, 110), C(220, 110, 80)}, skyId = 3017752195},
+    {name = "Luar Angkasa",
+     v = {["Time of Day"] = 0, Saturation = 0.2, Contrast = 0.3, Brightness = -0.03,
+          ["Tint R"] = 0.9, ["Tint G"] = 0.9, ["Tint B"] = 1,
+          Bloom = 0.9, ["Bloom Size"] = 40, ["Bloom Threshold"] = 0.9},
+     atm = {C(40, 50, 90), C(25, 30, 70)}, skyPack = "Space Sky"},
+    {name = "Malam Nightly",
+     v = {["Time of Day"] = 0, Saturation = 0.1, Contrast = 0.3,
+          ["Tint R"] = 0.85, ["Tint G"] = 0.9, ["Tint B"] = 1,
+          Bloom = 0.8, ["Bloom Size"] = 36, ["Bloom Threshold"] = 1,
+          ["Fog Density"] = 0.2, ["Fog Haze"] = 1.5},
+     atm = {C(70, 90, 140), C(45, 60, 110)}, skyPack = "Nightly"},
+    {name = "Dua Bulan",
+     v = {["Time of Day"] = 0, Saturation = 0.3, Contrast = 0.25,
+          ["Tint R"] = 0.95, ["Tint G"] = 0.9, ["Tint B"] = 1,
+          Bloom = 1, ["Bloom Size"] = 44, ["Bloom Threshold"] = 0.85, ["Fog Density"] = 0.15},
+     atm = {C(120, 90, 170), C(80, 60, 130)}, skyPack = "Second Moon"},
+    {name = "Nebula Galaksi",
+     v = {["Time of Day"] = 0, Saturation = 0.5, Contrast = 0.3,
+          ["Tint R"] = 0.9, ["Tint G"] = 0.8, ["Tint B"] = 1,
+          Bloom = 1.2, ["Bloom Size"] = 48, ["Bloom Threshold"] = 0.8, ["Fog Density"] = 0.1},
+     atm = {C(110, 70, 180), C(70, 40, 140)}, skyPack = "Nebula Galaxy"},
 }
 
 local statusLbl -- diisi saat UI preset dibuat
@@ -626,6 +647,41 @@ local function applySkyId(id, label, withFx, keepStars)
     end)
 end
 
+-- Skybox tetap (6 gambar sisi sudah diketahui, tidak perlu memuat aset)
+local SKY_PACKS = {
+    {name = "Space Sky",
+     faces = {"16262356578", "16262358026", "16262360469", "16262362003", "16262363873", "16262366016"},
+     sun = "rbxasset://sky/sun.jpg", moon = "rbxasset://sky/moon.jpg", stars = 3000},
+    {name = "Nightly",
+     faces = {"16553658937", "16553660713", "16553662144", "16553664042", "16553665766", "16553667750"},
+     sun = "rbxasset://sky/sun.jpg", moon = "rbxasset://sky/moon.jpg", stars = 3000},
+    {name = "Second Moon",
+     faces = {"12173268397", "12173271252", "12173272214", "12173273102", "12173273903", "12173274627"},
+     sun = "6196665106", moon = "6444320592", stars = 3000},
+    {name = "Nebula Galaxy",
+     faces = {"13581437029", "13581439832", "13581447312", "13581443463", "13581452875", "13581450222"},
+     sun = "rbxasset://sky/sun.jpg", moon = "rbxasset://sky/moon.jpg", stars = 3000},
+}
+
+local function toAsset(v)
+    v = tostring(v or "")
+    if string.match(v, "^%d+$") then return "rbxassetid://" .. v end
+    return v
+end
+
+local function applySkyPack(pk, quiet)
+    local faces = {}
+    for i, id in ipairs(pk.faces) do faces[i] = toAsset(id) end
+    skyFacesCfg = faces
+    local extra = {}
+    if pk.sun and pk.sun ~= "" then extra.SunTextureId = toAsset(pk.sun) end
+    if pk.moon and pk.moon ~= "" then extra.MoonTextureId = toAsset(pk.moon) end
+    skyExtra = next(extra) and extra or nil
+    skyStars = pk.stars
+    refreshSky()
+    if not quiet and statusLbl then statusLbl.Text = "Skybox: " .. pk.name end
+end
+
 local function applyPreset(p)
     for _, sl in ipairs(S) do
         local name = sl[1]
@@ -653,6 +709,11 @@ local function applyPreset(p)
     refreshAll()
     if statusLbl then statusLbl.Text = "Aktif: " .. p.name end
     if p.skyId then applySkyId(p.skyId, p.name, false, true) end
+    if p.skyPack then
+        for _, pk in ipairs(SKY_PACKS) do
+            if pk.name == p.skyPack then applySkyPack(pk, true) end
+        end
+    end
 end
 
 local function resetAll()
@@ -881,6 +942,70 @@ local function resolveUserId(text)
     return nil, "Username tidak ditemukan"
 end
 
+-- Tanda tangan outfit: dipakai untuk memastikan perubahan benar-benar terjadi
+local function outfitSig(char)
+    local parts = {}
+    for _, c in ipairs(char:GetChildren()) do
+        if c:IsA("Shirt") then
+            table.insert(parts, "S:" .. tostring(c.ShirtTemplate))
+        elseif c:IsA("Pants") then
+            table.insert(parts, "P:" .. tostring(c.PantsTemplate))
+        elseif c:IsA("ShirtGraphic") then
+            table.insert(parts, "G:" .. tostring(c.Graphic))
+        elseif c:IsA("Accessory") then
+            local h = c:FindFirstChild("Handle")
+            local mid = ""
+            if h then
+                local okm, v = pcall(function()
+                    if h:IsA("MeshPart") then return h.MeshId end
+                    local sm = h:FindFirstChildOfClass("SpecialMesh")
+                    return sm and sm.MeshId or ""
+                end)
+                if okm then mid = tostring(v) end
+            end
+            table.insert(parts, "A:" .. c.Name .. ":" .. mid)
+        end
+    end
+    table.sort(parts)
+    return table.concat(parts, "|")
+end
+
+local function wipeOutfit(char)
+    for _, c in ipairs(char:GetChildren()) do
+        if isOutfitPiece(c) then c:Destroy() end
+    end
+end
+
+-- Salin pakaian + aksesori dari model avatar ke karakter
+local function copyFromModel(char, hum, model)
+    wipeOutfit(char)
+    for _, c in ipairs(model:GetChildren()) do
+        if c:IsA("Accessory") then
+            pcall(function() hum:AddAccessory(c) end)
+        elseif isOutfitPiece(c) then
+            pcall(function() c.Parent = char end)
+        end
+    end
+    local mh, ch = model:FindFirstChild("Head"), char:FindFirstChild("Head")
+    if mh and ch then
+        local mf, cf = mh:FindFirstChildOfClass("Decal"), ch:FindFirstChildOfClass("Decal")
+        if mf and cf then pcall(function() cf.Texture = mf.Texture end) end
+    end
+end
+
+local function manualRestore(char, hum, st)
+    wipeOutfit(char)
+    for _, cl in ipairs(st.snap or {}) do
+        local c2 = cl:Clone()
+        if c2:IsA("Accessory") then
+            pcall(function() hum:AddAccessory(c2) end)
+        else
+            pcall(function() c2.Parent = char end)
+        end
+    end
+end
+
+-- Mengembalikan: (berhasil?, keterangan cara yang dipakai / alasan gagal)
 local function applyOutfit(target, userId)
     local char = target.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -888,7 +1013,7 @@ local function applyOutfit(target, userId)
 
     local st = cloneState[target]
     if not st then
-        st = {snap = {}}
+        st = {snap = {}, origSig = outfitSig(char)}
         cloneState[target] = st
         pcall(function() st.origDesc = hum:GetAppliedDescription() end)
         for _, c in ipairs(char:GetChildren()) do
@@ -900,27 +1025,65 @@ local function applyOutfit(target, userId)
     end
     st.userId = userId
 
-    -- Cara utama: HumanoidDescription
-    local okd, desc = pcall(function() return Players:GetHumanoidDescriptionFromUserId(userId) end)
-    if okd and desc then
-        local oka = pcall(function() hum:ApplyDescription(desc) end)
-        if oka then return true end
+    local log = {}
+    local function note(t) table.insert(log, t) end
+    local before = outfitSig(char)
+
+    -- Tiap cara dianggap berhasil hanya kalau outfit karakter benar-benar berubah
+    local function changed()
+        local after = outfitSig(char)
+        if after == "" and before ~= "" then
+            manualRestore(char, hum, st) -- jangan biarkan karakter polos
+            return false
+        end
+        return after ~= before
     end
 
-    -- Cadangan: pasang aksesori dan pakaian secara manual
-    local okm, model = pcall(function() return Players:GetCharacterAppearanceAsync(userId) end)
-    if not okm or not model then return false, "gagal mengambil data avatar" end
-    for _, c in ipairs(char:GetChildren()) do
-        if isOutfitPiece(c) then c:Destroy() end
+    local okd, desc = pcall(function() return Players:GetHumanoidDescriptionFromUserId(userId) end)
+    if not okd or not desc then
+        note("Data avatar: " .. string.sub(tostring(desc), 1, 60))
+        desc = nil
     end
-    for _, c in ipairs(model:GetChildren()) do
-        if c:IsA("Accessory") then
-            pcall(function() hum:AddAccessory(c) end)
-        elseif isOutfitPiece(c) then
-            c.Parent = char
+
+    -- Cara 1: ApplyDescription
+    if desc then
+        local oka, err = pcall(function() hum:ApplyDescription(desc) end)
+        if not oka then
+            note("ApplyDescription: " .. string.sub(tostring(err), 1, 60))
+        elseif changed() then
+            return true, "ApplyDescription"
+        else
+            note("ApplyDescription: tidak ada perubahan")
         end
     end
-    return true
+
+    -- Cara 2: bangun model avatar dari deskripsi lalu salin pakaian dan aksesori
+    if desc then
+        local okm, model = pcall(function()
+            return Players:CreateHumanoidModelFromDescription(desc, hum.RigType)
+        end)
+        if okm and model then
+            copyFromModel(char, hum, model)
+            pcall(function() model:Destroy() end)
+            if changed() then return true, "model dari deskripsi" end
+            note("Model dari deskripsi: tidak ada perubahan")
+        else
+            note("Model dari deskripsi: " .. string.sub(tostring(model), 1, 60))
+        end
+    end
+
+    -- Cara 3: model tampilan karakter
+    local okp, app = pcall(function() return Players:GetCharacterAppearanceAsync(userId) end)
+    if okp and app then
+        copyFromModel(char, hum, app)
+        pcall(function() app:Destroy() end)
+        if changed() then return true, "model tampilan" end
+        note("Model tampilan: tidak ada perubahan")
+    else
+        note("Model tampilan: " .. string.sub(tostring(app), 1, 60))
+    end
+
+    return false, table.concat(log, " | ")
 end
 
 local function restoreOutfit(target)
@@ -931,19 +1094,10 @@ local function restoreOutfit(target)
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not hum then return true end
     if st.origDesc then
-        local oka = pcall(function() hum:ApplyDescription(st.origDesc) end)
-        if oka then return true end
+        pcall(function() hum:ApplyDescription(st.origDesc) end)
+        if outfitSig(char) == st.origSig then return true end
     end
-    for _, c in ipairs(char:GetChildren()) do
-        if isOutfitPiece(c) then c:Destroy() end
-    end
-    for _, cl in ipairs(st.snap or {}) do
-        if cl:IsA("Accessory") then
-            pcall(function() hum:AddAccessory(cl) end)
-        else
-            cl.Parent = char
-        end
-    end
+    manualRestore(char, hum, st)
     return true
 end
 
@@ -1357,7 +1511,12 @@ mkButton(ppage, "Reset semua ke awal", resetAll, "danger")
 
 -- ===== Tab Skybox =====
 local spage = pages["Skybox"]
-mkHeader(spage, "Skybox siap pakai")
+mkHeader(spage, "Skybox tetap (pasti jalan)")
+local pgrid = mkGrid(spage, 2)
+for _, pk in ipairs(SKY_PACKS) do
+    mkButton(pgrid, pk.name, function() applySkyPack(pk) end)
+end
+mkHeader(spage, "Dari Creator Store (tergantung executor)")
 local sgrid = mkGrid(spage, 2)
 for _, sb in ipairs(SKYBOXES) do
     mkButton(sgrid, sb[1], function() applySkyId(sb[2], sb[1]) end)
@@ -1367,7 +1526,7 @@ mkNote(spage, "Kalau aset skybox juga berisi pengaturan matahari, bulan, bintang
 local sgrid2 = mkGrid(spage, 2)
 mkButton(sgrid2, "Tes semua skybox", testAllSkies)
 mkButton(sgrid2, "Hapus skybox", function()
-    skyFacesCfg, skyExtra = nil, nil
+    skyFacesCfg, skyExtra, skyStars = nil, nil, nil
     refreshSky()
     setStatus("Skybox dikembalikan")
 end)
@@ -1594,6 +1753,14 @@ refreshPlayers()
 table.insert(outfitConns, Players.PlayerAdded:Connect(function() task.defer(refreshPlayers) end))
 table.insert(outfitConns, Players.PlayerRemoving:Connect(function() task.defer(refreshPlayers) end))
 
+local outfitLogLbl
+local function setOutfitLog(t)
+    if outfitLogLbl then
+        outfitLogLbl.Text = t
+        outfitLogLbl.Visible = (t ~= "")
+    end
+end
+
 mkHeader(opage, "Aksi")
 local og = mkGrid(opage, 2)
 mkButton(og, "Terapkan", function()
@@ -1602,12 +1769,19 @@ mkButton(og, "Terapkan", function()
         if not userId then setStatus(err) return end
         local target = selectedTarget
         if not (target and target.Parent) then setStatus("Pilih target dulu") return end
+        if target.UserId == userId then
+            setStatus("Sumber dan target adalah akun yang sama")
+            setOutfitLog("Sumber outfit sama dengan akun target, jadi tidak ada yang berubah. Isi username lain.")
+            return
+        end
         setStatus("Mengambil avatar...")
+        setOutfitLog("")
         local okk, e = applyOutfit(target, userId)
         if okk then
-            setStatus("Outfit dipasang ke " .. target.Name)
+            setStatus("Outfit dipasang ke " .. target.Name .. " (" .. tostring(e) .. ")")
         else
-            setStatus("Gagal: " .. tostring(e))
+            setStatus("Gagal memasang outfit, lihat detail di bawah")
+            setOutfitLog(tostring(e))
         end
     end)
 end, "primary")
@@ -1621,6 +1795,15 @@ mkButton(og, "Kembalikan", function()
 end, "danger")
 mkToggle(opage, "Terapkan ulang saat respawn", outfitAuto, function(v) outfitAuto = v end)
 mkNote(opage, "Hanya terlihat di layarmu. Pemain lain tetap melihat outfit aslinya.")
+outfitLogLbl = new("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = C_SURF,
+    Text = "", TextColor3 = C_MUTED, TextSize = 11, Font = FONT, TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Visible = false,
+}, opage)
+corner(outfitLogLbl, 6)
+new("UIPadding", {
+    PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6),
+}, outfitLogLbl)
 
 showTab("Visual")
 
