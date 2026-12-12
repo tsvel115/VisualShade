@@ -24,6 +24,9 @@ local had = {
     rays   = Lighting:FindFirstChildOfClass("SunRaysEffect") ~= nil,
     atm    = Lighting:FindFirstChildOfClass("Atmosphere") ~= nil,
     clouds = workspace.Terrain:FindFirstChildOfClass("Clouds") ~= nil,
+    blur   = Lighting:FindFirstChildOfClass("BlurEffect") ~= nil,
+    cam    = true,
+    terrain = true,
 }
 
 local cc     = get("ColorCorrectionEffect", Lighting)
@@ -36,6 +39,8 @@ dof.Parent = dof.Parent or Lighting
 local rays   = get("SunRaysEffect", Lighting)
 local atm    = get("Atmosphere", Lighting)
 local clouds = get("Clouds", workspace.Terrain)
+local blur   = get("BlurEffect", Lighting)
+if not had.blur then blur.Size = 0 end -- efek buatan script tidak boleh mengaburkan layar
 
 -- Pastikan efek aktif, dan matikan efek duplikat bawaan game yang bisa menimpa
 for _, e in ipairs(Lighting:GetChildren()) do
@@ -45,7 +50,7 @@ for _, e in ipairs(Lighting:GetChildren()) do
         e.Enabled = false
     end
 end
-cc.Enabled, bloom.Enabled, rays.Enabled = true, true, true
+cc.Enabled, bloom.Enabled, rays.Enabled, blur.Enabled = true, true, true, true
 
 -- DOF: instance sendiri, nilai awal langsung terlihat (dekat tajam, jauh blur)
 local DOF_DEF = {far = 0.8, near = 0, focus = 20, radius = 10}
@@ -106,6 +111,9 @@ local getObj = {
     atm    = function() return atm end,
     clouds = function() return clouds end,
     light  = function() return Lighting end,
+    blur   = function() return blur end,
+    cam    = function() return cam end,
+    terrain = function() return workspace.Terrain end,
 }
 
 local function add(name, min, max, key, p)
@@ -162,7 +170,8 @@ add("Cloud Cover", 0, 1, "clouds", "Cover")
 add("Cloud Density", 0, 1, "clouds", "Density")
 
 -- ===== Lantai basah (Reflectance) - hanya terlihat di layarmu =====
-local wet, wetMat, wetTex = 0, true, true
+local wet, wetMat = 0, true
+local wetKeep = 0.7 -- seberapa banyak tekstur/decal asli part dipertahankan (1 = tidak diubah)
 local wetScanned, needScan, needUpdate, needRescan = false, false, false, false
 local wetAll = false -- false = hanya lantai, true = semua part besar
 local floors = env.__VS_FLOORS or {} -- part -> {Reflectance asli, Material asli, {tekstur}}
@@ -207,7 +216,7 @@ local function applyWet(p, o)
     p.Material = wetMat and Enum.Material.SmoothPlastic or o[2]
     for c, t0 in pairs(o[3]) do
         if c.Parent then
-            c.Transparency = wetTex and (t0 + (1 - t0) * wet * 0.8) or t0
+            c.Transparency = 1 - (1 - t0) * wetKeep
         end
     end
 end
@@ -251,6 +260,62 @@ local function wetRestore()
 end
 
 table.insert(S, {"Lantai Basah", 0, 1, function() return wet end, setWet})
+
+local function setWetKeep(v)
+    if v == wetKeep then return end
+    wetKeep = v
+    needUpdate = true
+end
+table.insert(S, {"Tekstur Dipertahankan", 0, 1, function() return wetKeep end, setWetKeep})
+
+-- ===== Opsi lanjutan (properti Lighting, Atmosphere, Clouds, Terrain, kamera) =====
+local hooks = {}
+local EXTRA_DISPLAY = {}
+local CH_NAME = {R = "merah", G = "hijau", B = "biru"}
+
+local function addColor(prefix, key, prop, label)
+    local f = getObj[key]
+    for _, ch in ipairs({"R", "G", "B"}) do
+        local name = prefix .. " " .. ch
+        keyOf[name] = key
+        EXTRA_DISPLAY[name] = label .. " " .. CH_NAME[ch]
+        table.insert(S, {name, 0, 1,
+            function() return f()[prop][ch] end,
+            function(v)
+                if key == "atm" and hooks.onAtmColor then hooks.onAtmColor() end
+                local obj = f()
+                local c = obj[prop]
+                obj[prop] = Color3.new(ch == "R" and v or c.R, ch == "G" and v or c.G, ch == "B" and v or c.B)
+            end})
+    end
+end
+
+local function addX(name, label, min, max, key, prop)
+    add(name, min, max, key, prop)
+    EXTRA_DISPLAY[name] = label
+end
+
+addColor("Ambient", "light", "Ambient", "Ambient")
+addColor("Outdoor", "light", "OutdoorAmbient", "Outdoor")
+addColor("Shift Atas", "light", "ColorShift_Top", "Cahaya matahari")
+addColor("Shift Bawah", "light", "ColorShift_Bottom", "Cahaya pantulan")
+addColor("Fog Warna", "light", "FogColor", "Kabut")
+addColor("Warna Atmosfer", "atm", "Color", "Atmosfer")
+addColor("Decay", "atm", "Decay", "Horizon")
+addColor("Warna Awan", "clouds", "Color", "Awan")
+addColor("Warna Air", "terrain", "WaterColor", "Air")
+addX("Latitude", "Lintang geografis", 0, 90, "light", "GeographicLatitude")
+addX("Env Diffuse", "Cahaya lingkungan (diffuse)", 0, 1, "light", "EnvironmentDiffuseScale")
+addX("Env Specular", "Pantulan lingkungan (specular)", 0, 1, "light", "EnvironmentSpecularScale")
+addX("Shadow Softness", "Kelembutan bayangan", 0, 1, "light", "ShadowSoftness")
+addX("Fog Start", "Kabut klasik: mulai", 0, 2000, "light", "FogStart")
+addX("Fog End", "Kabut klasik: akhir", 10, 5000, "light", "FogEnd")
+addX("Blur Size", "Blur layar", 0, 56, "blur", "Size")
+addX("FOV", "Sudut pandang (FOV)", 1, 120, "cam", "FieldOfView")
+addX("Air Reflectance", "Pantulan air", 0, 1, "terrain", "WaterReflectance")
+addX("Air Transparency", "Transparansi air", 0, 1, "terrain", "WaterTransparency")
+addX("Air Wave Size", "Ukuran gelombang air", 0, 1, "terrain", "WaterWaveSize")
+addX("Air Wave Speed", "Kecepatan gelombang air", 0, 100, "terrain", "WaterWaveSpeed")
 
 -- Daftar penyegar slider (diisi oleh UI)
 local refreshers = {}
@@ -316,7 +381,7 @@ local NEUTRAL = {
     ["Fog Density"] = 0, ["Fog Haze"] = 0, ["Fog Offset"] = 0,
     ["Cloud Cover"] = 0, ["Cloud Density"] = 0.5,
     ["DOF Far"] = 0, ["DOF Near"] = 0, ["DOF Focus Dist"] = 20, ["DOF Radius"] = 10,
-    ["Lantai Basah"] = 0,
+    ["Lantai Basah"] = 0, ["Tekstur Dipertahankan"] = 0.7, ["Blur Size"] = 0,
 }
 
 -- Nilai awal (sebelum kamu mengubah apa pun) untuk tombol Reset
@@ -341,6 +406,8 @@ local SKY_PROPS = {"StarCount", "SunTextureId", "MoonTextureId", "SunAngularSize
 local skyStars, skyFacesCfg, skyExtra = nil, nil, nil
 local skyOrig, mySky = nil, nil
 local atmCfg = nil
+local origShadows = Lighting.GlobalShadows
+local shadowsOverride = nil
 local skyFxOn = true -- ikut terapkan efek bawaan aset skybox (bloom, atmosfer, dll)
 
 local function setSkyProp(sk, k, v)
@@ -415,8 +482,61 @@ local function reapplyExtras()
             atm.Decay = atmCfg.Decay
         end
         if skyWanted() then refreshSky() end
+        if shadowsOverride ~= nil then Lighting.GlobalShadows = shadowsOverride end
     end)
 end
+
+-- Saat warna atmosfer diubah lewat slider, pindahkan nilai preset ke penyimpanan slider
+hooks.onAtmColor = function()
+    if atmCfg then
+        local c, d = atmCfg.Color, atmCfg.Decay
+        saved["Warna Atmosfer R"], saved["Warna Atmosfer G"], saved["Warna Atmosfer B"] = c.R, c.G, c.B
+        saved["Decay R"], saved["Decay G"], saved["Decay B"] = d.R, d.G, d.B
+        atmCfg = nil
+    end
+end
+
+-- Pengaturan langit (Sky) langsung dari slider
+local function skyGet(prop, default)
+    local sk = Lighting:FindFirstChildOfClass("Sky")
+    if sk then
+        local okp, v = pcall(function() return sk[prop] end)
+        if okp then return v end
+    end
+    return default
+end
+
+local function setSkyExtra(k, v)
+    local t = {}
+    if skyExtra then
+        for kk, vv in pairs(skyExtra) do t[kk] = vv end
+    end
+    if t[k] == v then return end
+    t[k] = v
+    skyExtra = t
+    refreshSky()
+end
+
+local function setSkyStars(v)
+    v = math.floor(v + 0.5)
+    if skyStars == v then return end
+    skyStars = v
+    refreshSky()
+end
+
+local function setOrient(axis, v)
+    local o = (skyExtra and skyExtra.SkyboxOrientation) or skyGet("SkyboxOrientation", Vector3.zero)
+    setSkyExtra("SkyboxOrientation", Vector3.new(axis == "X" and v or o.X, axis == "Y" and v or o.Y, axis == "Z" and v or o.Z))
+end
+
+local SKY_SLIDERS = {
+    {"Jumlah Bintang", 0, 5000, function() return skyGet("StarCount", 0) end, setSkyStars},
+    {"Ukuran Matahari", 0, 21, function() return skyGet("SunAngularSize", 21) end, function(v) setSkyExtra("SunAngularSize", v) end},
+    {"Ukuran Bulan", 0, 11, function() return skyGet("MoonAngularSize", 11) end, function(v) setSkyExtra("MoonAngularSize", v) end},
+    {"Putar Skybox X", -180, 180, function() return skyGet("SkyboxOrientation", Vector3.zero).X end, function(v) setOrient("X", v) end},
+    {"Putar Skybox Y", -180, 180, function() return skyGet("SkyboxOrientation", Vector3.zero).Y end, function(v) setOrient("Y", v) end},
+    {"Putar Skybox Z", -180, 180, function() return skyGet("SkyboxOrientation", Vector3.zero).Z end, function(v) setOrient("Z", v) end},
+}
 
 -- Data preset
 local C = Color3.fromRGB
@@ -437,7 +557,7 @@ local PRESETS = {
           ["Sun Rays"] = 0.3, ["Rays Spread"] = 0.9, ["Sun Glare"] = 2,
           ["Fog Density"] = 0.3, ["Fog Haze"] = 1.5,
           ["Cloud Cover"] = 0.4, ["Cloud Density"] = 0.5},
-     atm = {C(255, 190, 140), C(255, 150, 90)}, skyId = 82796424171704},
+     atm = {C(255, 190, 140), C(255, 150, 90)}},
     {name = "Malam Hujan",
      v = {["Time of Day"] = 0, Saturation = -0.25, Contrast = 0.3, Brightness = -0.05,
           ["Tint R"] = 0.8, ["Tint G"] = 0.88, ["Tint B"] = 1,
@@ -459,7 +579,7 @@ local PRESETS = {
           ["Fog Density"] = 0.6, ["Fog Haze"] = 5, Bloom = 0.3,
           ["DOF Far"] = 0.9, ["DOF Focus Dist"] = 25, ["DOF Radius"] = 12,
           ["Cloud Cover"] = 0.7, ["Cloud Density"] = 0.6},
-     atm = {C(70, 90, 80), C(40, 60, 50)}, stars = 2500, skyId = 113516433845691},
+     atm = {C(70, 90, 80), C(40, 60, 50)}, stars = 2500},
     {name = "Hitam Putih (Noir)",
      v = {Saturation = -1, Contrast = 0.45, Bloom = 0.3, ["Bloom Threshold"] = 1.5, ["Sun Rays"] = 0.1}},
     {name = "Pastel Anime",
@@ -479,7 +599,7 @@ local PRESETS = {
           ["Tint R"] = 1, ["Tint G"] = 0.95, ["Tint B"] = 0.8,
           Bloom = 0.5, ["Bloom Size"] = 30, ["Bloom Threshold"] = 1.3,
           ["Sun Rays"] = 0.25, ["Sun Glare"] = 1.5, ["Fog Density"] = 0.15, ["Fog Haze"] = 1.5},
-     atm = {C(240, 210, 160), C(230, 190, 130)}, skyId = 138907351102721},
+     atm = {C(240, 210, 160), C(230, 190, 130)}},
     {name = "Senja Dramatis",
      v = {["Time of Day"] = 18, Saturation = 0.3, Contrast = 0.3, Exposure = 0.1,
           ["Tint R"] = 1, ["Tint G"] = 0.85, ["Tint B"] = 0.75,
@@ -517,10 +637,7 @@ local statusLbl -- diisi saat UI preset dibuat
 local SKYBOXES = {
     {"Galaxy Night", 97217807432993},
     {"Cells Sky", 131695405187978},
-    {"Dark Nebula", 113516433845691},
-    {"Simple Sunset", 82796424171704},
     {"Pink Sky", 8202961731},
-    {"Dune Sky", 138907351102721},
     {"Sunset Skybox", 3017752195},
 }
 local skyCache = {}
@@ -691,8 +808,10 @@ local function applyPreset(p)
         elseif name == "Time of Day" then
             saved[name] = nil -- jam tidak diubah, biarkan game yang mengatur
         else
-            local rv = resetValue(name)
-            if rv ~= nil then setSlider(name, rv, false) end
+            if name ~= "FOV" then
+                local rv = resetValue(name)
+                if rv ~= nil then setSlider(name, rv, false) else saved[name] = nil end
+            end
         end
     end
     if p.atm then
@@ -718,6 +837,8 @@ end
 
 local function resetAll()
     needUpdate = true
+    shadowsOverride = nil
+    pcall(function() Lighting.GlobalShadows = origShadows end)
     for _, sl in ipairs(S) do
         local name = sl[1]
         saved[name] = nil
@@ -777,6 +898,10 @@ local function ensureEffects()
     if not (bloom and bloom.Parent == Lighting) then bloom = get("BloomEffect", Lighting) end
     if not (rays and rays.Parent == Lighting) then rays = get("SunRaysEffect", Lighting) end
     if not (atm and atm.Parent == Lighting) then atm = get("Atmosphere", Lighting) end
+    if not (blur and blur.Parent == Lighting) then
+        blur = get("BlurEffect", Lighting)
+        if saved["Blur Size"] == nil and not had.blur then blur.Size = 0 end
+    end
     local terrain = workspace:FindFirstChildOfClass("Terrain")
     if terrain and not (clouds and clouds.Parent == terrain) then
         clouds = get("Clouds", terrain)
@@ -789,7 +914,7 @@ local function ensureEffects()
         dof.Name = "TestDOF"
         dof.Parent = dofTarget()
     end
-    cc.Enabled, bloom.Enabled, rays.Enabled = true, true, true
+    cc.Enabled, bloom.Enabled, rays.Enabled, blur.Enabled = true, true, true, true
 end
 
 local function reapplySaved()
@@ -803,7 +928,8 @@ local function killDupes()
     for _, e in ipairs(Lighting:GetChildren()) do
         if (e:IsA("ColorCorrectionEffect") and e ~= cc)
         or (e:IsA("BloomEffect") and e ~= bloom)
-        or (e:IsA("SunRaysEffect") and e ~= rays) then
+        or (e:IsA("SunRaysEffect") and e ~= rays)
+        or (e:IsA("BlurEffect") and e ~= blur) then
             e.Enabled = false
         end
     end
@@ -845,8 +971,7 @@ local rmbDown = false
 local prevBehavior = Enum.MouseBehavior.Default
 local pos, yaw, pitch = Vector3.zero, 0, 0
 local up, down = false, false
-local speeds = {0.5, 1, 2, 4}
-local si = 2
+local camSpeed = 0.25 -- bisa diatur lewat slider di tab Kamera
 local lookInput = nil
 local onFreecamUI -- diisi oleh UI
 
@@ -913,7 +1038,7 @@ RS.RenderStepped:Connect(function(dt)
     local v = (up or UIS:IsKeyDown(Enum.KeyCode.E)) and 1 or 0
     v = v - ((down or UIS:IsKeyDown(Enum.KeyCode.Q)) and 1 or 0)
     local fast = UIS:IsKeyDown(Enum.KeyCode.LeftShift) and 3 or 1
-    pos = pos + (move + Vector3.new(0, v, 0)) * 50 * speeds[si] * fast * dt
+    pos = pos + (move + Vector3.new(0, v, 0)) * 50 * camSpeed * fast * dt
     cam.CFrame = CFrame.new(pos) * CFrame.fromOrientation(pitch, yaw, 0)
 end)
 
@@ -1269,8 +1394,10 @@ local DISPLAY = {
     ["DOF Focus Dist"] = "Jarak fokus", ["DOF Radius"] = "Radius fokus",
     ["Fog Density"] = "Kepadatan kabut", ["Fog Haze"] = "Haze", ["Fog Offset"] = "Jarak awal kabut",
     ["Cloud Cover"] = "Cakupan awan", ["Cloud Density"] = "Kepadatan awan",
-    ["Lantai Basah"] = "Intensitas lantai basah",
+    ["Lantai Basah"] = "Intensitas lantai basah", ["Tekstur Dipertahankan"] = "Tekstur asli dipertahankan",
 }
+
+for k, v in pairs(EXTRA_DISPLAY) do DISPLAY[k] = v end
 
 local function fmt(v)
     local a = math.abs(v)
@@ -1280,6 +1407,7 @@ local function fmt(v)
 end
 
 -- Slider (satu handler global untuk semua slider)
+local swatchUpdaters = {}
 local activeDrag = nil
 local function mkSlider(page, sl)
     local name, min, max, getv, setv = sl[1], sl[2], sl[3], sl[4], sl[5]
@@ -1328,6 +1456,7 @@ local function mkSlider(page, sl)
         setv(v)
         saved[name] = v
         draw(alpha, v)
+        for _, f in ipairs(swatchUpdaters) do pcall(f) end
     end
     hit.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -1381,12 +1510,12 @@ local function showTab(name)
         tabBars[n].Visible = (n == name)
     end
 end
-local TABS = {"Visual", "Preset", "Skybox", "Kamera", "Outfit"}
+local TABS = {"Visual", "Cahaya", "Preset", "Skybox", "Kamera", "Outfit"}
 for i, name in ipairs(TABS) do
     pages[name] = mkPage(content)
     local b = new("TextButton", {
         Size = UDim2.new(1 / #TABS, 0, 1, 0), Position = UDim2.new((i - 1) / #TABS, 0, 0, 0),
-        BackgroundTransparency = 1, Text = name, TextSize = 12, Font = FONT_B, TextColor3 = C_MUTED,
+        BackgroundTransparency = 1, Text = name, TextSize = 11, Font = FONT_B, TextColor3 = C_MUTED,
     }, tabRow)
     tabBtns[name] = b
     tabBars[name] = new("Frame", {
@@ -1477,10 +1606,10 @@ local SECTIONS = {
         end)
     end},
     {"Kabut dan awan", {"Fog Density", "Fog Haze", "Fog Offset", "Cloud Cover", "Cloud Density"}},
-    {"Lantai basah", {"Lantai Basah"}, function(p)
+    {"Lantai basah", {"Lantai Basah", "Tekstur Dipertahankan"}, function(p)
         mkToggle(p, "Material kilap", wetMat, function(v) wetMat = v; needUpdate = true end)
-        mkToggle(p, "Tekstur tembus", wetTex, function(v) wetTex = v; needUpdate = true end)
         mkToggle(p, "Semua part (bukan hanya lantai)", wetAll, function(v) wetAll = v; needRescan = true end)
+        mkNote(p, "Tekstur asli: 100% = garis/tekstur part tidak diubah, makin kecil makin pudar sehingga pantulan makin terlihat. Kalau garis berasal dari material part (bukan objek Texture), matikan Material kilap.")
         mkButton(p, "Pulihkan lantai sekarang", function()
             setWet(0)
             saved["Lantai Basah"] = nil
@@ -1499,6 +1628,68 @@ for _, sec in ipairs(SECTIONS) do
 end
 mkHeader(vpage, "Lainnya")
 mkButton(vpage, "Reset semua ke awal", resetAll, "danger")
+
+-- ===== Tab Cahaya =====
+local cpage = pages["Cahaya"]
+local function mkColorGroup(page, title, prefix, getColor)
+    local row = new("Frame", {Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1}, page)
+    new("TextLabel", {
+        Size = UDim2.new(1, -34, 1, 0), BackgroundTransparency = 1, Text = title, TextColor3 = C_TEXT,
+        TextSize = 12, Font = FONT_B, TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    local sw = new("Frame", {Size = UDim2.fromOffset(24, 18), Position = UDim2.new(1, -26, 0.5, -9), BorderSizePixel = 0}, row)
+    corner(sw, 4)
+    stroke(sw)
+    local function upd()
+        local okc, c = pcall(getColor)
+        if okc and typeof(c) == "Color3" then sw.BackgroundColor3 = c end
+    end
+    upd()
+    table.insert(swatchUpdaters, upd)
+    table.insert(refreshers, upd)
+    for _, ch in ipairs({"R", "G", "B"}) do
+        mkSlider(page, byName[prefix .. " " .. ch])
+    end
+end
+local function mkSliders(page, names)
+    for _, nm in ipairs(names) do
+        if byName[nm] then mkSlider(page, byName[nm]) end
+    end
+end
+
+mkHeader(cpage, "Cahaya dan bayangan")
+mkColorGroup(cpage, "Ambient (area teduh dan bayangan)", "Ambient", function() return Lighting.Ambient end)
+mkColorGroup(cpage, "Outdoor ambient (area luar ruangan)", "Outdoor", function() return Lighting.OutdoorAmbient end)
+mkColorGroup(cpage, "Warna cahaya matahari", "Shift Atas", function() return Lighting.ColorShift_Top end)
+mkColorGroup(cpage, "Warna cahaya pantulan", "Shift Bawah", function() return Lighting.ColorShift_Bottom end)
+mkSliders(cpage, {"Env Diffuse", "Env Specular", "Shadow Softness", "Latitude"})
+mkToggle(cpage, "Bayangan global", Lighting.GlobalShadows, function(v)
+    shadowsOverride = v
+    Lighting.GlobalShadows = v
+end)
+mkNote(cpage, "Cahaya lingkungan, pantulan, dan kelembutan bayangan paling terasa kalau game memakai pencahayaan Future.")
+
+mkHeader(cpage, "Atmosfer")
+mkColorGroup(cpage, "Warna atmosfer", "Warna Atmosfer", function() return atm.Color end)
+mkColorGroup(cpage, "Warna horizon (decay)", "Decay", function() return atm.Decay end)
+
+mkHeader(cpage, "Kabut klasik")
+mkColorGroup(cpage, "Warna kabut", "Fog Warna", function() return Lighting.FogColor end)
+mkSliders(cpage, {"Fog Start", "Fog End"})
+mkNote(cpage, "Kabut klasik baru terlihat kalau Kepadatan kabut (tab Visual) bernilai 0.")
+
+mkHeader(cpage, "Efek layar")
+mkSliders(cpage, {"Blur Size", "FOV"})
+
+mkHeader(cpage, "Awan")
+mkColorGroup(cpage, "Warna awan", "Warna Awan", function() return clouds.Color end)
+
+mkHeader(cpage, "Air (Terrain)")
+mkSliders(cpage, {"Air Reflectance", "Air Transparency", "Air Wave Size", "Air Wave Speed"})
+mkColorGroup(cpage, "Warna air", "Warna Air", function() return workspace.Terrain.WaterColor end)
+
+mkHeader(cpage, "Lainnya")
+mkButton(cpage, "Reset semua ke awal", resetAll, "danger")
 
 -- ===== Tab Preset =====
 local ppage = pages["Preset"]
@@ -1539,6 +1730,12 @@ corner(logLbl, 6)
 new("UIPadding", {
     PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6),
 }, logLbl)
+
+mkHeader(spage, "Pengaturan langit")
+for _, entry in ipairs(SKY_SLIDERS) do mkSlider(spage, entry) end
+mkToggle(spage, "Tampilkan matahari dan bulan", skyGet("CelestialBodiesShown", true), function(v)
+    setSkyExtra("CelestialBodiesShown", v)
+end)
 
 mkHeader(spage, "Skybox kustom (6 sisi)")
 mkNote(spage, "Isi satu kotak untuk satu sisi. Urutannya sama seperti di Properties Studio: SkyboxBk, SkyboxDn, SkyboxFt, SkyboxLf, SkyboxRt, SkyboxUp. Kamu juga bisa menempel 6 ID sekaligus (dipisah spasi atau koma) di kotak mana saja, nanti terbagi ke 6 kotak sesuai urutan.")
@@ -1629,18 +1826,15 @@ local kpage = pages["Kamera"]
 local fcSet
 mkHeader(kpage, "Freecam")
 fcSet = mkToggle(kpage, "Aktifkan freecam", false, function(v) setFreecam(v) end)
-mkHeader(kpage, "Kecepatan")
-local spGrid = mkGrid(kpage, 4)
-local speedBtns = {}
-local function renderSpeed()
-    for i, b in ipairs(speedBtns) do
-        b.BackgroundColor3 = (i == si) and C_ACCENT or C_SURF2
-    end
+mkHeader(kpage, "Kecepatan freecam")
+mkSlider(kpage, {"Kecepatan Kamera", 0.02, 3, function() return camSpeed end, function(v) camSpeed = v end})
+local spGrid = mkGrid(kpage, 5)
+for _, sp in ipairs({0.1, 0.25, 0.5, 1, 2}) do
+    mkButton(spGrid, sp .. "x", function()
+        camSpeed = sp
+        refreshAll()
+    end)
 end
-for i, sp in ipairs(speeds) do
-    speedBtns[i] = mkButton(spGrid, sp .. "x", function() si = i; renderSpeed() end)
-end
-renderSpeed()
 mkNote(kpage, "PC: WASD untuk gerak, E/Q naik-turun, Shift ngebut, klik kanan + geser mouse untuk menengok.\nHP: joystick untuk gerak, geser jari di sisi kanan layar untuk menengok, tombol bulat di kanan untuk naik-turun.")
 
 -- Kontrol layar untuk freecam
