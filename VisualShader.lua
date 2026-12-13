@@ -1048,8 +1048,148 @@ end)
 local avatarConns = {}
 local swaps = {}          -- [Player] = {clone, pairs, hidden, rhrp, offsetY, addConn}
 local avatarAuto = true   -- pasang ulang saat target respawn
+local avatarMethod = "auto" -- "auto", "direct" (ganti langsung), "clone" (salinan yang mengikuti)
 
 local function short(x) return string.sub(tostring(x), 1, 70) end
+
+-- ===== Metode "Ganti langsung" (terinspirasi script video: ApplyDescriptionClientServer) =====
+local directState = {}   -- [Player] = {desc, origDesc, origSig, snap}
+local OUTFIT_CLASSES = {"Accessory", "Hat", "Shirt", "Pants", "ShirtGraphic", "BodyColors", "CharacterMesh"}
+
+local function isOutfitPiece(c)
+    for _, cls in ipairs(OUTFIT_CLASSES) do
+        if c:IsA(cls) then return true end
+    end
+    return false
+end
+
+-- Tanda tangan outfit untuk memastikan perubahan benar-benar terjadi
+local function outfitSig(char)
+    local parts = {}
+    for _, c in ipairs(char:GetChildren()) do
+        if c:IsA("Shirt") then
+            table.insert(parts, "S:" .. tostring(c.ShirtTemplate))
+        elseif c:IsA("Pants") then
+            table.insert(parts, "P:" .. tostring(c.PantsTemplate))
+        elseif c:IsA("ShirtGraphic") then
+            table.insert(parts, "G:" .. tostring(c.Graphic))
+        elseif c:IsA("Accessory") or c:IsA("Hat") then
+            table.insert(parts, "A:" .. c.Name)
+        end
+    end
+    table.sort(parts)
+    return table.concat(parts, "|")
+end
+
+local function wipeOutfit(char)
+    for _, c in ipairs(char:GetChildren()) do
+        if isOutfitPiece(c) then c:Destroy() end
+    end
+end
+
+-- Terapkan HumanoidDescription lewat API Roblox (coba ClientServer dulu, lalu ApplyDescription biasa)
+local function applyDescViaApi(hum, desc)
+    local ok1, e1 = pcall(function() hum:ApplyDescriptionClientServer(desc) end)
+    if ok1 then return true, "ApplyDescriptionClientServer" end
+    local ok2, e2 = pcall(function() hum:ApplyDescription(desc) end)
+    if ok2 then return true, "ApplyDescription" end
+    return false, "ClientServer: " .. short(e1) .. " | ApplyDescription: " .. short(e2)
+end
+
+local function applyBodyColors(char, desc)
+    local bc = char:FindFirstChildOfClass("BodyColors")
+    if not bc then
+        bc = Instance.new("BodyColors")
+        bc.Parent = char
+    end
+    pcall(function()
+        bc.HeadColor3 = desc.HeadColor
+        bc.TorsoColor3 = desc.TorsoColor
+        bc.LeftArmColor3 = desc.LeftArmColor
+        bc.RightArmColor3 = desc.RightArmColor
+        bc.LeftLegColor3 = desc.LeftLegColor
+        bc.RightLegColor3 = desc.RightLegColor
+    end)
+end
+
+local function restoreSnapshot(char, hum, st)
+    wipeOutfit(char)
+    for _, cl in ipairs(st.snap or {}) do
+        local c2 = cl:Clone()
+        if c2:IsA("Accessory") or c2:IsA("Hat") then
+            pcall(function() hum:AddAccessory(c2) end)
+        else
+            pcall(function() c2.Parent = char end)
+        end
+    end
+end
+
+-- Mengembalikan (berhasil?, cara / alasan gagal)
+local function applyDirect(target, kind, value)
+    local char = target.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not (char and hum) then return false, "karakter target belum ada" end
+
+    -- Ambil deskripsi sumber: pemain di server = tampilan live-nya, selain itu dari akun
+    local desc, derr
+    if kind == "player" then
+        local sh = value.Character and value.Character:FindFirstChildOfClass("Humanoid")
+        if sh then
+            local okd, d = pcall(function() return sh:GetAppliedDescription() end)
+            if okd and d then desc = d end
+        end
+        if not desc then derr = "tidak bisa membaca tampilan pemain sumber" end
+    else
+        local okd, d = pcall(function() return Players:GetHumanoidDescriptionFromUserId(value) end)
+        if okd and d then desc = d else derr = "data avatar: " .. short(d) end
+    end
+    if not desc then return false, derr end
+
+    -- Simpan kondisi awal (sekali) supaya bisa dikembalikan
+    local st = directState[target]
+    if not st then
+        st = {snap = {}, origSig = outfitSig(char)}
+        pcall(function() st.origDesc = hum:GetAppliedDescription() end)
+        for _, c in ipairs(char:GetChildren()) do
+            if isOutfitPiece(c) then
+                local okc, cl = pcall(function() return c:Clone() end)
+                if okc and cl then table.insert(st.snap, cl) end
+            end
+        end
+        directState[target] = st
+    end
+    st.desc = desc
+
+    wipeOutfit(char)
+    local oka, how = applyDescViaApi(hum, desc)
+    if oka then applyBodyColors(char, desc) end
+    task.wait(0.2)
+
+    -- Berhasil hanya kalau karakter benar-benar punya pakaian/aksesori baru
+    if not oka or outfitSig(char) == "" then
+        restoreSnapshot(char, hum, st)
+        directState[target] = nil
+        return false, oka and "tidak ada pakaian yang terpasang" or how
+    end
+    return true, how
+end
+
+local function restoreDirect(target)
+    local st = directState[target]
+    if not st then return false end
+    directState[target] = nil
+    local char = target.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum then return true end
+    wipeOutfit(char)
+    local okk = false
+    if st.origDesc then
+        okk = applyDescViaApi(hum, st.origDesc)
+        if okk then applyBodyColors(char, st.origDesc) end
+    end
+    if not okk or outfitSig(char) == "" then restoreSnapshot(char, hum, st) end
+    return true
+end
 
 local function resolveUserId(text)
     text = string.match(text or "", "^%s*(.-)%s*$")
@@ -1208,7 +1348,7 @@ RS.RenderStepped:Connect(function()
 end)
 
 -- Kembalikan (berhasil?, keterangan)
-local function applyAvatar(target, kind, value)
+local function applySwap(target, kind, value)
     local char = target.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not (char and hum) then return false, "karakter target belum ada" end
@@ -1245,26 +1385,55 @@ local function applyAvatar(target, kind, value)
     return true, label .. note .. " | " .. #sw.parts .. " bagian asli disembunyikan"
 end
 
+-- Pilih metode sesuai pengaturan: langsung, salinan, atau otomatis (langsung dulu, lalu salinan)
+local function applyAvatar(target, kind, value)
+    local log = {}
+    if avatarMethod ~= "clone" then
+        local okd, info = applyDirect(target, kind, value)
+        if okd then
+            stopSwap(target)
+            return true, "langsung: " .. tostring(info)
+        end
+        table.insert(log, "Langsung: " .. tostring(info))
+        if avatarMethod == "direct" then return false, table.concat(log, " | ") end
+    end
+    restoreDirect(target)
+    local oks, info = applySwap(target, kind, value)
+    if oks then return true, "salinan: " .. tostring(info) end
+    table.insert(log, "Salinan: " .. tostring(info))
+    return false, table.concat(log, " | ")
+end
+
 -- Pasang ulang otomatis saat target respawn, dan bersihkan kalau pemain keluar
 local function watchPlayer(p)
     table.insert(avatarConns, p.CharacterAdded:Connect(function(char)
         local sw = swaps[p]
-        if not (alive and sw) then return end
+        local ds = directState[p]
+        if not alive or not (sw or ds) then return end
         if not avatarAuto then
             stopSwap(p)
+            directState[p] = nil
             return
         end
         task.spawn(function()
+            char:WaitForChild("Humanoid", 10)
             char:WaitForChild("HumanoidRootPart", 10)
-            task.wait(0.5)
-            local cur = swaps[p]
-            if alive and cur then linkSwap(p, cur) end
+            task.wait(0.65)
+            local curSw = swaps[p]
+            if alive and curSw then linkSwap(p, curSw) end
+            local curDs = directState[p]
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if alive and curDs and curDs.desc and hum then
+                wipeOutfit(char)
+                local oka = applyDescViaApi(hum, curDs.desc)
+                if oka then applyBodyColors(char, curDs.desc) end
+            end
         end)
     end))
 end
 for _, p in ipairs(Players:GetPlayers()) do watchPlayer(p) end
 table.insert(avatarConns, Players.PlayerAdded:Connect(watchPlayer))
-table.insert(avatarConns, Players.PlayerRemoving:Connect(function(p) stopSwap(p) end))
+table.insert(avatarConns, Players.PlayerRemoving:Connect(function(p) stopSwap(p); directState[p] = nil end))
 
 -- ===== UI =====
 local sg = Instance.new("ScreenGui")
@@ -2006,6 +2175,20 @@ renderMode()
 mkHeader(apage, "Dipakai oleh (target di server ini)")
 mkPlayerList(apage, function() return selectedTarget end, function(p) selectedTarget = p end)
 
+mkHeader(apage, "Metode")
+local methodGrid = mkGrid(apage, 3)
+local methodBtns = {}
+local function renderMethod()
+    for k, b in pairs(methodBtns) do
+        b.BackgroundColor3 = (k == avatarMethod) and C_ACCENT or C_SURF2
+    end
+end
+methodBtns.auto = mkButton(methodGrid, "Otomatis", function() avatarMethod = "auto"; renderMethod() end)
+methodBtns.direct = mkButton(methodGrid, "Langsung", function() avatarMethod = "direct"; renderMethod() end)
+methodBtns.clone = mkButton(methodGrid, "Salinan", function() avatarMethod = "clone"; renderMethod() end)
+renderMethod()
+mkNote(apage, "Langsung: mengganti pakaian dan aksesori karakter, seperti script di video. Salinan: membuat model avatar yang mengikuti karakter. Otomatis: coba Langsung dulu, kalau gagal pakai Salinan.")
+
 mkHeader(apage, "Aksi")
 local ag = mkGrid(apage, 2)
 mkButton(ag, "Terapkan", function()
@@ -2053,7 +2236,9 @@ end, "primary")
 mkButton(ag, "Kembalikan", function()
     local target = selectedTarget
     if not target then return end
-    if stopSwap(target) then
+    local had1 = stopSwap(target)
+    local had2 = restoreDirect(target)
+    if had1 or had2 then
         setStatus("Tampilan " .. target.Name .. " dikembalikan")
     else
         setStatus("Belum ada avatar yang diterapkan ke " .. target.Name)
@@ -2079,6 +2264,7 @@ env.__VisualShaderCleanup = function()
     pcall(resetAll)
     pcall(wetRestore)
     pcall(function() for p in pairs(swaps) do stopSwap(p) end end)
+    pcall(function() for p in pairs(directState) do restoreDirect(p) end end)
     for _, c in ipairs(avatarConns) do pcall(function() c:Disconnect() end) end
     pcall(function() if fcOn then setFreecam(false) end end)
     pcall(function() sg:Destroy() end)
