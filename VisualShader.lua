@@ -1042,18 +1042,14 @@ RS.RenderStepped:Connect(function(dt)
     cam.CFrame = CFrame.new(pos) * CFrame.fromOrientation(pitch, yaw, 0)
 end)
 
--- ===== CLONE OUTFIT (hanya terlihat di layarmu) =====
-local cloneState = {}   -- [Player] = {userId, origDesc, snap}
-local outfitAuto = true
-local outfitConns = {}
-local OUTFIT_CLASSES = {"Accessory", "Shirt", "Pants", "ShirtGraphic", "BodyColors"}
+-- ===== CLONE AVATAR (hanya terlihat di layarmu) =====
+-- Cara kerja: membuat model avatar sumber, menyembunyikan karakter asli target di layarmu,
+-- lalu model itu mengikuti posisi dan gerakan karakter target setiap frame.
+local avatarConns = {}
+local swaps = {}          -- [Player] = {clone, pairs, hidden, rhrp, offsetY, addConn}
+local avatarAuto = true   -- pasang ulang saat target respawn
 
-local function isOutfitPiece(c)
-    for _, cls in ipairs(OUTFIT_CLASSES) do
-        if c:IsA(cls) then return true end
-    end
-    return false
-end
+local function short(x) return string.sub(tostring(x), 1, 70) end
 
 local function resolveUserId(text)
     text = string.match(text or "", "^%s*(.-)%s*$")
@@ -1067,183 +1063,197 @@ local function resolveUserId(text)
     return nil, "Username tidak ditemukan"
 end
 
--- Tanda tangan outfit: dipakai untuk memastikan perubahan benar-benar terjadi
-local function outfitSig(char)
-    local parts = {}
-    for _, c in ipairs(char:GetChildren()) do
-        if c:IsA("Shirt") then
-            table.insert(parts, "S:" .. tostring(c.ShirtTemplate))
-        elseif c:IsA("Pants") then
-            table.insert(parts, "P:" .. tostring(c.PantsTemplate))
-        elseif c:IsA("ShirtGraphic") then
-            table.insert(parts, "G:" .. tostring(c.Graphic))
-        elseif c:IsA("Accessory") then
-            local h = c:FindFirstChild("Handle")
-            local mid = ""
-            if h then
-                local okm, v = pcall(function()
-                    if h:IsA("MeshPart") then return h.MeshId end
-                    local sm = h:FindFirstChildOfClass("SpecialMesh")
-                    return sm and sm.MeshId or ""
-                end)
-                if okm then mid = tostring(v) end
-            end
-            table.insert(parts, "A:" .. c.Name .. ":" .. mid)
-        end
-    end
-    table.sort(parts)
-    return table.concat(parts, "|")
+-- Model avatar dari pemain yang ada di server (salinan persis karakternya)
+local function modelFromPlayer(src)
+    local ch = src.Character
+    if not ch then return nil, "pemain sumber belum punya karakter" end
+    pcall(function() ch.Archivable = true end)
+    local okc, c = pcall(function() return ch:Clone() end)
+    if not okc or not c then return nil, "gagal menyalin karakter (dilindungi game)" end
+    return c
 end
 
-local function wipeOutfit(char)
-    for _, c in ipairs(char:GetChildren()) do
-        if isOutfitPiece(c) then c:Destroy() end
-    end
-end
-
--- Salin pakaian + aksesori dari model avatar ke karakter
-local function copyFromModel(char, hum, model)
-    wipeOutfit(char)
-    for _, c in ipairs(model:GetChildren()) do
-        if c:IsA("Accessory") then
-            pcall(function() hum:AddAccessory(c) end)
-        elseif isOutfitPiece(c) then
-            pcall(function() c.Parent = char end)
-        end
-    end
-    local mh, ch = model:FindFirstChild("Head"), char:FindFirstChild("Head")
-    if mh and ch then
-        local mf, cf = mh:FindFirstChildOfClass("Decal"), ch:FindFirstChildOfClass("Decal")
-        if mf and cf then pcall(function() cf.Texture = mf.Texture end) end
-    end
-end
-
-local function manualRestore(char, hum, st)
-    wipeOutfit(char)
-    for _, cl in ipairs(st.snap or {}) do
-        local c2 = cl:Clone()
-        if c2:IsA("Accessory") then
-            pcall(function() hum:AddAccessory(c2) end)
-        else
-            pcall(function() c2.Parent = char end)
-        end
-    end
-end
-
--- Mengembalikan: (berhasil?, keterangan cara yang dipakai / alasan gagal)
-local function applyOutfit(target, userId)
-    local char = target.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not hum then return false, "karakter target belum ada" end
-
-    local st = cloneState[target]
-    if not st then
-        st = {snap = {}, origSig = outfitSig(char)}
-        cloneState[target] = st
-        pcall(function() st.origDesc = hum:GetAppliedDescription() end)
-        for _, c in ipairs(char:GetChildren()) do
-            if isOutfitPiece(c) then
-                local okc, cl = pcall(function() return c:Clone() end)
-                if okc and cl then table.insert(st.snap, cl) end
-            end
-        end
-    end
-    st.userId = userId
-
-    local log = {}
-    local function note(t) table.insert(log, t) end
-    local before = outfitSig(char)
-
-    -- Tiap cara dianggap berhasil hanya kalau outfit karakter benar-benar berubah
-    local function changed()
-        local after = outfitSig(char)
-        if after == "" and before ~= "" then
-            manualRestore(char, hum, st) -- jangan biarkan karakter polos
-            return false
-        end
-        return after ~= before
-    end
-
+-- Model avatar dari akun mana pun di Roblox (tidak perlu ada di server)
+local function modelFromUserId(userId, rigType, log)
     local okd, desc = pcall(function() return Players:GetHumanoidDescriptionFromUserId(userId) end)
-    if not okd or not desc then
-        note("Data avatar: " .. string.sub(tostring(desc), 1, 60))
-        desc = nil
-    end
-
-    -- Cara 1: ApplyDescription
-    if desc then
-        local oka, err = pcall(function() hum:ApplyDescription(desc) end)
-        if not oka then
-            note("ApplyDescription: " .. string.sub(tostring(err), 1, 60))
-        elseif changed() then
-            return true, "ApplyDescription"
-        else
-            note("ApplyDescription: tidak ada perubahan")
-        end
-    end
-
-    -- Cara 2: bangun model avatar dari deskripsi lalu salin pakaian dan aksesori
-    if desc then
-        local okm, model = pcall(function()
-            return Players:CreateHumanoidModelFromDescription(desc, hum.RigType)
-        end)
-        if okm and model then
-            copyFromModel(char, hum, model)
-            pcall(function() model:Destroy() end)
-            if changed() then return true, "model dari deskripsi" end
-            note("Model dari deskripsi: tidak ada perubahan")
-        else
-            note("Model dari deskripsi: " .. string.sub(tostring(model), 1, 60))
-        end
-    end
-
-    -- Cara 3: model tampilan karakter
-    local okp, app = pcall(function() return Players:GetCharacterAppearanceAsync(userId) end)
-    if okp and app then
-        copyFromModel(char, hum, app)
-        pcall(function() app:Destroy() end)
-        if changed() then return true, "model tampilan" end
-        note("Model tampilan: tidak ada perubahan")
+    if okd and desc then
+        local okm, m = pcall(function() return Players:CreateHumanoidModelFromDescription(desc, rigType) end)
+        if okm and m then return m end
+        table.insert(log, "Model dari deskripsi: " .. short(m))
     else
-        note("Model tampilan: " .. string.sub(tostring(app), 1, 60))
+        table.insert(log, "Data avatar: " .. short(desc))
     end
-
-    return false, table.concat(log, " | ")
+    local okm2, m2 = pcall(function() return Players:CreateHumanoidModelFromUserId(userId) end)
+    if okm2 and m2 then return m2 end
+    table.insert(log, "Model dari User ID: " .. short(m2))
+    return nil
 end
 
-local function restoreOutfit(target)
-    local st = cloneState[target]
-    if not st then return false, "belum ada outfit yang diterapkan" end
-    cloneState[target] = nil
-    local char = target.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not hum then return true end
-    if st.origDesc then
-        pcall(function() hum:ApplyDescription(st.origDesc) end)
-        if outfitSig(char) == st.origSig then return true end
+-- Siapkan model supaya hanya jadi "kulit": tanpa script, tanpa tabrakan, akar dikunci
+local function prepareClone(model)
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("LuaSourceContainer") then d:Destroy() end
     end
-    manualRestore(char, hum, st)
+    for _, t in ipairs(model:GetChildren()) do
+        if t:IsA("Tool") then t:Destroy() end
+    end
+    local hrp = model:FindFirstChild("HumanoidRootPart")
+    if not hrp then return nil, "model avatar tidak punya HumanoidRootPart" end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    local hip = hum and hum.HipHeight or 0
+    local rig = hum and hum.RigType
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("BasePart") then
+            d.Anchored = (d == hrp)
+            d.CanCollide = false
+            d.CanTouch = false
+            d.CanQuery = false
+            d.Massless = true
+        end
+    end
+    if hum then hum:Destroy() end
+    model.Name = "VSClone"
+    return {model = model, hrp = hrp, rootH = hip + hrp.Size.Y / 2, rig = rig}
+end
+
+local function unhideReal(sw)
+    for inst, old in pairs(sw.hidden or {}) do
+        pcall(function()
+            if inst.Parent then
+                if inst:IsA("BasePart") then inst.Transparency = old else inst.Enabled = old end
+            end
+        end)
+    end
+    sw.hidden = {}
+    if sw.addConn then
+        pcall(function() sw.addConn:Disconnect() end)
+        sw.addConn = nil
+    end
+end
+
+-- Hubungkan model avatar ke karakter target saat ini
+local function linkSwap(target, sw)
+    local char = target.Character
+    local rhum = char and char:FindFirstChildOfClass("Humanoid")
+    local rhrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not (char and rhum and rhrp) then return false, "karakter target belum ada" end
+
+    unhideReal(sw)
+    sw.rhrp = rhrp
+    sw.offsetY = sw.clone.rootH - (rhum.HipHeight + rhrp.Size.Y / 2)
+
+    -- pasangkan sendi (Motor6D) berdasarkan nama supaya animasi ikut
+    local cmap = {}
+    for _, m in ipairs(sw.clone.model:GetDescendants()) do
+        if m:IsA("Motor6D") then cmap[m.Name] = m end
+    end
+    sw.pairs = {}
+    for _, m in ipairs(char:GetDescendants()) do
+        if m:IsA("Motor6D") and cmap[m.Name] then
+            table.insert(sw.pairs, {m, cmap[m.Name]})
+        end
+    end
+
+    -- sembunyikan karakter asli di layarmu
+    local function hide(d)
+        if d == rhrp then return end
+        pcall(function()
+            if d:IsA("BasePart") then
+                if sw.hidden[d] == nil then sw.hidden[d] = d.Transparency end
+                d.Transparency = 1
+            elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") then
+                if sw.hidden[d] == nil then sw.hidden[d] = d.Enabled end
+                d.Enabled = false
+            end
+        end)
+    end
+    for _, d in ipairs(char:GetDescendants()) do hide(d) end
+    sw.addConn = char.DescendantAdded:Connect(hide)
     return true
 end
 
--- Pasang ulang otomatis saat target respawn
-local function watchPlayer(p)
-    table.insert(outfitConns, p.CharacterAdded:Connect(function(char)
-        local st = cloneState[p]
-        if not (alive and outfitAuto and st and st.userId) then return end
-        task.spawn(function()
-            char:WaitForChild("Humanoid", 10)
-            task.wait(1)
-            local cur = cloneState[p]
-            if alive and outfitAuto and cur and cur.userId then
-                applyOutfit(p, cur.userId)
+local function stopSwap(target)
+    local sw = swaps[target]
+    if not sw then return false end
+    swaps[target] = nil
+    unhideReal(sw)
+    pcall(function() sw.clone.model:Destroy() end)
+    return true
+end
+
+-- Satu loop untuk semua avatar: ikuti posisi dan gerakan karakter asli
+RS.RenderStepped:Connect(function()
+    if not alive then return end
+    for _, sw in pairs(swaps) do
+        local rhrp = sw.rhrp
+        if rhrp and rhrp.Parent and sw.clone.model.Parent then
+            sw.clone.hrp.CFrame = rhrp.CFrame * CFrame.new(0, sw.offsetY or 0, 0)
+            for _, pr in ipairs(sw.pairs or {}) do
+                local rm, cm = pr[1], pr[2]
+                if rm.Parent and cm.Parent then cm.Transform = rm.Transform end
             end
+        end
+    end
+end)
+
+-- Kembalikan (berhasil?, keterangan)
+local function applyAvatar(target, kind, value)
+    local char = target.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not (char and hum) then return false, "karakter target belum ada" end
+
+    local log, model, label = {}, nil, nil
+    if kind == "player" then
+        local m, err = modelFromPlayer(value)
+        if not m then return false, err end
+        model, label = m, value.Name
+    else
+        model = modelFromUserId(value, hum.RigType, log)
+        if not model then return false, table.concat(log, " | ") end
+        label = "ID " .. tostring(value)
+    end
+
+    stopSwap(target)
+    local prep, err = prepareClone(model)
+    if not prep then
+        pcall(function() model:Destroy() end)
+        return false, err
+    end
+    prep.model.Parent = workspace
+    local sw = {clone = prep, pairs = {}, hidden = {}}
+    swaps[target] = sw
+    local okl, lerr = linkSwap(target, sw)
+    if not okl then
+        stopSwap(target)
+        return false, lerr
+    end
+    local note = ""
+    if prep.rig and prep.rig ~= hum.RigType then
+        note = " (tipe rig berbeda, gerakan bisa kurang pas)"
+    end
+    return true, label .. note
+end
+
+-- Pasang ulang otomatis saat target respawn, dan bersihkan kalau pemain keluar
+local function watchPlayer(p)
+    table.insert(avatarConns, p.CharacterAdded:Connect(function(char)
+        local sw = swaps[p]
+        if not (alive and sw) then return end
+        if not avatarAuto then
+            stopSwap(p)
+            return
+        end
+        task.spawn(function()
+            char:WaitForChild("HumanoidRootPart", 10)
+            task.wait(0.5)
+            local cur = swaps[p]
+            if alive and cur then linkSwap(p, cur) end
         end)
     end))
 end
 for _, p in ipairs(Players:GetPlayers()) do watchPlayer(p) end
-table.insert(outfitConns, Players.PlayerAdded:Connect(watchPlayer))
-table.insert(outfitConns, Players.PlayerRemoving:Connect(function(p) cloneState[p] = nil end))
+table.insert(avatarConns, Players.PlayerAdded:Connect(watchPlayer))
+table.insert(avatarConns, Players.PlayerRemoving:Connect(function(p) stopSwap(p) end))
 
 -- ===== UI =====
 local sg = Instance.new("ScreenGui")
@@ -1510,7 +1520,7 @@ local function showTab(name)
         tabBars[n].Visible = (n == name)
     end
 end
-local TABS = {"Visual", "Cahaya", "Preset", "Skybox", "Kamera", "Outfit"}
+local TABS = {"Visual", "Cahaya", "Preset", "Skybox", "Kamera", "Avatar"}
 for i, name in ipairs(TABS) do
     pages[name] = mkPage(content)
     local b = new("TextButton", {
@@ -1869,18 +1879,81 @@ onFreecamUI = function(on)
     if fcSet then fcSet(on) end
 end
 
--- ===== Tab Outfit =====
-local opage = pages["Outfit"]
+-- ===== Tab Avatar =====
+local apage = pages["Avatar"]
 local selectedTarget = plr
+local selectedSource = nil
+local srcMode = "user"
 
-mkHeader(opage, "Sumber outfit (siapa saja di Roblox)")
-local srcBox = mkBox(opage, "Username, User ID, atau link profil")
-mkNote(opage, "Akun sumber tidak harus ada di server ini dan tidak perlu join dulu. Cukup tulis username-nya, User ID-nya, atau tempel link profilnya.")
+local avatarLogLbl
+local function setAvatarLog(t)
+    if avatarLogLbl then
+        avatarLogLbl.Text = t
+        avatarLogLbl.Visible = (t ~= "")
+    end
+end
+
+local function mkPlayerList(parent, getSel, setSel)
+    local frame = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+    }, parent)
+    new("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, frame)
+    local function refresh()
+        if not alive then return end
+        pcall(function()
+            for _, c in ipairs(frame:GetChildren()) do
+                if c:IsA("TextButton") then c:Destroy() end
+            end
+            orders[frame] = 0
+            local sel = getSel()
+            if sel and not sel.Parent then
+                sel = nil
+                setSel(nil)
+            end
+            for _, p in ipairs(Players:GetPlayers()) do
+                local label = (p == plr) and (p.Name .. " (kamu)") or (p.DisplayName .. " (@" .. p.Name .. ")")
+                local b = new("TextButton", {
+                    Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = (p == sel) and C_ACCENT or C_SURF2,
+                    Text = label, TextColor3 = C_TEXT, TextSize = 12, Font = FONT,
+                    TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+                }, frame)
+                corner(b, 6)
+                new("UIPadding", {PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, b)
+                b.MouseButton1Click:Connect(function()
+                    setSel(p)
+                    refresh()
+                end)
+            end
+        end)
+    end
+    refresh()
+    table.insert(avatarConns, Players.PlayerAdded:Connect(function() task.defer(refresh) end))
+    table.insert(avatarConns, Players.PlayerRemoving:Connect(function() task.defer(refresh) end))
+    return frame
+end
+
+mkHeader(apage, "Sumber avatar")
+local modeGrid = mkGrid(apage, 2)
+local modeBtns = {}
+local userGroup, playerGroup
+local function renderMode()
+    for k, b in pairs(modeBtns) do
+        b.BackgroundColor3 = (k == srcMode) and C_ACCENT or C_SURF2
+    end
+    if userGroup then userGroup.Visible = (srcMode == "user") end
+    if playerGroup then playerGroup.Visible = (srcMode == "player") end
+end
+modeBtns.user = mkButton(modeGrid, "Username / ID", function() srcMode = "user"; renderMode() end)
+modeBtns.player = mkButton(modeGrid, "Pemain di server", function() srcMode = "player"; renderMode() end)
+
+-- Mode 1: akun mana pun di Roblox
+userGroup = new("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1}, apage)
+new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, userGroup)
+local srcBox = mkBox(userGroup, "Username, User ID, atau link profil")
+mkNote(userGroup, "Akun sumber tidak harus ada di server ini dan tidak perlu join dulu.")
 local checkSource
-local srcGrid = mkGrid(opage, 2)
-mkButton(srcGrid, "Cek akun", function() if checkSource then checkSource() end end)
-mkButton(srcGrid, "Pakai akunku", function() srcBox.Text = plr.Name end)
-local previewRow = new("Frame", {Size = UDim2.new(1, 0, 0, 56), BackgroundColor3 = C_SURF, Visible = false}, opage)
+mkButton(userGroup, "Cek akun", function() if checkSource then checkSource() end end)
+local previewRow = new("Frame", {Size = UDim2.new(1, 0, 0, 56), BackgroundColor3 = C_SURF, Visible = false}, userGroup)
 corner(previewRow, 8)
 local previewImg = new("ImageLabel", {
     Size = UDim2.fromOffset(44, 44), Position = UDim2.new(0, 6, 0.5, -22),
@@ -1912,92 +1985,80 @@ checkSource = function()
     end)
 end
 
-mkHeader(opage, "Target (harus ada di server ini)")
-local listFrame = new("Frame", {
-    Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
-}, opage)
-new("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, listFrame)
+-- Mode 2: salin persis dari pemain yang ada di server
+playerGroup = new("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1}, apage)
+new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, playerGroup)
+mkNote(playerGroup, "Avatar disalin persis dari karakter pemain yang kamu pilih. Cara ini paling pasti berhasil.")
+mkPlayerList(playerGroup, function() return selectedSource end, function(p) selectedSource = p end)
+renderMode()
 
-local function refreshPlayers()
-    if not alive then return end
-    pcall(function()
-        for _, c in ipairs(listFrame:GetChildren()) do
-            if c:IsA("TextButton") then c:Destroy() end
-        end
-        orders[listFrame] = 0
-        if not (selectedTarget and selectedTarget.Parent) then selectedTarget = plr end
-        for _, p in ipairs(Players:GetPlayers()) do
-            local isSel = (p == selectedTarget)
-            local label = (p == plr) and (p.Name .. " (kamu)") or (p.DisplayName .. " (@" .. p.Name .. ")")
-            local b = new("TextButton", {
-                Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = isSel and C_ACCENT or C_SURF2,
-                Text = label, TextColor3 = C_TEXT, TextSize = 12, Font = FONT,
-                TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
-            }, listFrame)
-            corner(b, 6)
-            new("UIPadding", {PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, b)
-            b.MouseButton1Click:Connect(function()
-                selectedTarget = p
-                refreshPlayers()
-            end)
-        end
-    end)
-end
-refreshPlayers()
-table.insert(outfitConns, Players.PlayerAdded:Connect(function() task.defer(refreshPlayers) end))
-table.insert(outfitConns, Players.PlayerRemoving:Connect(function() task.defer(refreshPlayers) end))
+mkHeader(apage, "Dipakai oleh (target di server ini)")
+mkPlayerList(apage, function() return selectedTarget end, function(p) selectedTarget = p end)
 
-local outfitLogLbl
-local function setOutfitLog(t)
-    if outfitLogLbl then
-        outfitLogLbl.Text = t
-        outfitLogLbl.Visible = (t ~= "")
-    end
-end
-
-mkHeader(opage, "Aksi")
-local og = mkGrid(opage, 2)
-mkButton(og, "Terapkan", function()
+mkHeader(apage, "Aksi")
+local ag = mkGrid(apage, 2)
+mkButton(ag, "Terapkan", function()
     task.spawn(function()
-        local userId, err = resolveUserId(srcBox.Text)
-        if not userId then setStatus(err) return end
         local target = selectedTarget
-        if not (target and target.Parent) then setStatus("Pilih target dulu") return end
-        if target.UserId == userId then
-            setStatus("Sumber dan target adalah akun yang sama")
-            setOutfitLog("Sumber outfit sama dengan akun target, jadi tidak ada yang berubah. Isi username lain.")
+        if not (target and target.Parent) then
+            setStatus("Pilih target dulu")
             return
         end
-        setStatus("Mengambil avatar...")
-        setOutfitLog("")
-        local okk, e = applyOutfit(target, userId)
-        if okk then
-            setStatus("Outfit dipasang ke " .. target.Name .. " (" .. tostring(e) .. ")")
+        local kind, value
+        if srcMode == "player" then
+            if not (selectedSource and selectedSource.Parent) then
+                setStatus("Pilih pemain sumber dulu")
+                return
+            end
+            if selectedSource == target then
+                setStatus("Sumber dan target adalah pemain yang sama")
+                return
+            end
+            kind, value = "player", selectedSource
         else
-            setStatus("Gagal memasang outfit, lihat detail di bawah")
-            setOutfitLog(tostring(e))
+            local userId, err = resolveUserId(srcBox.Text)
+            if not userId then
+                setStatus(err)
+                return
+            end
+            if target.UserId == userId then
+                setStatus("Sumber dan target adalah akun yang sama")
+                setAvatarLog("Sumber avatar sama dengan akun target, jadi tidak ada yang berubah. Isi username lain.")
+                return
+            end
+            kind, value = "user", userId
+        end
+        setStatus("Membuat avatar...")
+        setAvatarLog("")
+        local okk, info = applyAvatar(target, kind, value)
+        if okk then
+            setStatus("Avatar " .. tostring(info) .. " dipasang ke " .. target.Name)
+        else
+            setStatus("Gagal membuat avatar, lihat detail di bawah")
+            setAvatarLog(tostring(info))
         end
     end)
 end, "primary")
-mkButton(og, "Kembalikan", function()
-    task.spawn(function()
-        local target = selectedTarget
-        if not target then return end
-        local okk, e = restoreOutfit(target)
-        setStatus(okk and ("Tampilan " .. target.Name .. " dikembalikan") or tostring(e))
-    end)
+mkButton(ag, "Kembalikan", function()
+    local target = selectedTarget
+    if not target then return end
+    if stopSwap(target) then
+        setStatus("Tampilan " .. target.Name .. " dikembalikan")
+    else
+        setStatus("Belum ada avatar yang diterapkan ke " .. target.Name)
+    end
 end, "danger")
-mkToggle(opage, "Terapkan ulang saat respawn", outfitAuto, function(v) outfitAuto = v end)
-mkNote(opage, "Hanya terlihat di layarmu. Pemain lain tetap melihat outfit aslinya.")
-outfitLogLbl = new("TextLabel", {
+mkToggle(apage, "Pasang ulang saat respawn", avatarAuto, function(v) avatarAuto = v end)
+mkNote(apage, "Hanya terlihat di layarmu. Pemain lain tetap melihat avatar aslinya. Avatar baru mengikuti posisi dan gerakan karakter target.")
+avatarLogLbl = new("TextLabel", {
     Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = C_SURF,
     Text = "", TextColor3 = C_MUTED, TextSize = 11, Font = FONT, TextWrapped = true,
     TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Visible = false,
-}, opage)
-corner(outfitLogLbl, 6)
+}, apage)
+corner(avatarLogLbl, 6)
 new("UIPadding", {
     PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6),
-}, outfitLogLbl)
+}, avatarLogLbl)
 
 showTab("Visual")
 
@@ -2006,8 +2067,8 @@ env.__VisualShaderCleanup = function()
     alive = false
     pcall(resetAll)
     pcall(wetRestore)
-    pcall(function() for p in pairs(cloneState) do restoreOutfit(p) end end)
-    for _, c in ipairs(outfitConns) do pcall(function() c:Disconnect() end) end
+    pcall(function() for p in pairs(swaps) do stopSwap(p) end end)
+    for _, c in ipairs(avatarConns) do pcall(function() c:Disconnect() end) end
     pcall(function() if fcOn then setFreecam(false) end end)
     pcall(function() sg:Destroy() end)
 end
