@@ -1125,6 +1125,7 @@ local function unhideReal(sw)
         end)
     end
     sw.hidden = {}
+    sw.parts, sw.emitters = {}, {}
     if sw.addConn then
         pcall(function() sw.addConn:Disconnect() end)
         sw.addConn = nil
@@ -1155,15 +1156,18 @@ local function linkSwap(target, sw)
     end
 
     -- sembunyikan karakter asli di layarmu
+    sw.parts, sw.emitters = {}, {}
     local function hide(d)
         if d == rhrp then return end
         pcall(function()
             if d:IsA("BasePart") then
                 if sw.hidden[d] == nil then sw.hidden[d] = d.Transparency end
                 d.Transparency = 1
+                table.insert(sw.parts, d)
             elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") then
                 if sw.hidden[d] == nil then sw.hidden[d] = d.Enabled end
                 d.Enabled = false
+                table.insert(sw.emitters, d)
             end
         end)
     end
@@ -1191,6 +1195,13 @@ RS.RenderStepped:Connect(function()
             for _, pr in ipairs(sw.pairs or {}) do
                 local rm, cm = pr[1], pr[2]
                 if rm.Parent and cm.Parent then cm.Transform = rm.Transform end
+            end
+            -- Tahan karakter asli tetap tersembunyi walau game atau Roblox mengembalikan transparansinya
+            for _, p in ipairs(sw.parts or {}) do
+                if p.Parent and p.Transparency ~= 1 then p.Transparency = 1 end
+            end
+            for _, e in ipairs(sw.emitters or {}) do
+                if e.Parent and e.Enabled then e.Enabled = false end
             end
         end
     end
@@ -1231,7 +1242,7 @@ local function applyAvatar(target, kind, value)
     if prep.rig and prep.rig ~= hum.RigType then
         note = " (tipe rig berbeda, gerakan bisa kurang pas)"
     end
-    return true, label .. note
+    return true, label .. note .. " | " .. #sw.parts .. " bagian asli disembunyikan"
 end
 
 -- Pasang ulang otomatis saat target respawn, dan bersihkan kalau pemain keluar
