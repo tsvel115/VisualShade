@@ -1,4 +1,6 @@
--- Visual Shader + Freecam + Clone Outfit (client-side, untuk executor)
+-- Visual Shader + Freecam + Clone Avatar (client-side, untuk executor)
+-- Isi: 1) Efek visual & lantai basah  2) Preset & skybox  3) Freecam
+--      4) Avatar (ganti langsung / salinan, katalog, pratinjau 3D, item)  5) UI bertab
 local Lighting = game:GetService("Lighting")
 local UIS = game:GetService("UserInputService")
 local RS = game:GetService("RunService")
@@ -1162,8 +1164,12 @@ local function applyDirect(target, kind, value)
 
     wipeOutfit(char)
     local oka, how = applyDescViaApi(hum, desc)
+    -- Pemasangan aset bisa selesai belakangan, jadi tunggu sampai pakaian/aksesori benar-benar muncul
+    local deadline = os.clock() + 10
+    while oka and outfitSig(char) == "" and os.clock() < deadline do
+        task.wait(0.25)
+    end
     if oka then applyBodyColors(char, desc) end
-    task.wait(0.2)
 
     -- Berhasil hanya kalau karakter benar-benar punya pakaian/aksesori baru
     if not oka or outfitSig(char) == "" then
@@ -1385,6 +1391,83 @@ local function applySwap(target, kind, value)
     return true, label .. note .. " | " .. #sw.parts .. " bagian asli disembunyikan"
 end
 
+-- ===== Item / aksesori (hanya karakter sendiri, hanya terlihat di layarmu) =====
+-- Di game sendiri, server memakai InsertService:LoadAsset. Di executor kita memakai GetObjects.
+local equippedItems = {}   -- [assetId] = Accessory yang sedang terpasang
+local itemTemplates = {}   -- cache Accessory per asset
+
+local function loadAccessoryTemplate(id)
+    if itemTemplates[id] then return itemTemplates[id] end
+    local objs
+    local errs = {}
+    local methods = {
+        function() return game:GetObjects("rbxassetid://" .. id) end,
+        function() return game:GetService("InsertService"):LoadAsset(id) end,
+    }
+    for _, m in ipairs(methods) do
+        if not objs then
+            local okk, r = pcall(m)
+            if okk and typeof(r) == "Instance" then r = {r} end
+            if okk and type(r) == "table" and #r > 0 then
+                objs = r
+            else
+                table.insert(errs, short(r))
+            end
+        end
+    end
+    if not objs then return nil, "gagal memuat aset: " .. table.concat(errs, " | ") end
+
+    local found
+    for _, o in ipairs(objs) do
+        if o:IsA("Accessory") then found = o break end
+        local d = o:FindFirstChildWhichIsA("Accessory", true)
+        if d then found = d break end
+    end
+    local tpl = found and found:Clone()
+    for _, o in ipairs(objs) do pcall(function() o:Destroy() end) end
+    if not tpl then return nil, "tidak ada Accessory di aset ini" end
+    for _, d in ipairs(tpl:GetDescendants()) do
+        if d:IsA("LuaSourceContainer") then d:Destroy() end
+    end
+    itemTemplates[id] = tpl
+    return tpl
+end
+
+local function addItem(id)
+    if equippedItems[id] and equippedItems[id].Parent then return false, "item sudah terpasang" end
+    local char = plr.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum then return false, "karakter belum ada" end
+    local tpl, err = loadAccessoryTemplate(id)
+    if not tpl then return false, err end
+    local acc = tpl:Clone()
+    local okk, e = pcall(function() hum:AddAccessory(acc) end)
+    if not okk then
+        acc:Destroy()
+        return false, "AddAccessory gagal: " .. short(e)
+    end
+    equippedItems[id] = acc
+    return true
+end
+
+local function removeItem(id)
+    local acc = equippedItems[id]
+    equippedItems[id] = nil
+    if acc then
+        pcall(function() acc:Destroy() end)
+        return true
+    end
+    return false
+end
+
+-- Pasang ulang semua item (setelah respawn atau setelah avatar diganti)
+local function reapplyItems()
+    local ids = {}
+    for id in pairs(equippedItems) do table.insert(ids, id) end
+    equippedItems = {}
+    for _, id in ipairs(ids) do addItem(id) end
+end
+
 -- Pilih metode sesuai pengaturan: langsung, salinan, atau otomatis (langsung dulu, lalu salinan)
 local function applyAvatar(target, kind, value)
     local log = {}
@@ -1392,6 +1475,7 @@ local function applyAvatar(target, kind, value)
         local okd, info = applyDirect(target, kind, value)
         if okd then
             stopSwap(target)
+            if target == plr then reapplyItems() end
             return true, "langsung: " .. tostring(info)
         end
         table.insert(log, "Langsung: " .. tostring(info))
@@ -1407,6 +1491,13 @@ end
 -- Pasang ulang otomatis saat target respawn, dan bersihkan kalau pemain keluar
 local function watchPlayer(p)
     table.insert(avatarConns, p.CharacterAdded:Connect(function(char)
+        if p == plr and alive and next(equippedItems) ~= nil then
+            task.spawn(function()
+                char:WaitForChild("Humanoid", 10)
+                task.wait(2)
+                if alive then reapplyItems() end
+            end)
+        end
         local sw = swaps[p]
         local ds = directState[p]
         if not alive or not (sw or ds) then return end
@@ -1418,7 +1509,7 @@ local function watchPlayer(p)
         task.spawn(function()
             char:WaitForChild("Humanoid", 10)
             char:WaitForChild("HumanoidRootPart", 10)
-            task.wait(0.65)
+            task.wait(1.2)
             local curSw = swaps[p]
             if alive and curSw then linkSwap(p, curSw) end
             local curDs = directState[p]
@@ -2060,7 +2151,28 @@ onFreecamUI = function(on)
 end
 
 -- ===== Tab Avatar =====
-local apage = pages["Avatar"]
+local avatarPage = pages["Avatar"]
+local function mkGroup()
+    local f = new("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1}, avatarPage)
+    new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, f)
+    return f
+end
+local subGrid = mkGrid(avatarPage, 3)
+local mainGroup, catGroup, itemGroup = mkGroup(), mkGroup(), mkGroup()
+local subBtns = {}
+local function showSub(name)
+    mainGroup.Visible = (name == "main")
+    catGroup.Visible = (name == "cat")
+    itemGroup.Visible = (name == "item")
+    for k, b in pairs(subBtns) do
+        b.BackgroundColor3 = (k == name) and C_ACCENT or C_SURF2
+    end
+end
+subBtns.main = mkButton(subGrid, "Avatar", function() showSub("main") end)
+subBtns.cat = mkButton(subGrid, "Katalog", function() showSub("cat") end)
+subBtns.item = mkButton(subGrid, "Item", function() showSub("item") end)
+local apage = mainGroup
+local doApply -- diisi di bawah, dipakai juga oleh Katalog
 local selectedTarget = plr
 local selectedSource = nil
 local srcMode = "user"
@@ -2191,7 +2303,7 @@ mkNote(apage, "Langsung: mengganti pakaian dan aksesori karakter, seperti script
 
 mkHeader(apage, "Aksi")
 local ag = mkGrid(apage, 2)
-mkButton(ag, "Terapkan", function()
+doApply = function()
     task.spawn(function()
         local target = selectedTarget
         if not (target and target.Parent) then
@@ -2232,7 +2344,8 @@ mkButton(ag, "Terapkan", function()
             setAvatarLog(tostring(info))
         end
     end)
-end, "primary")
+end
+mkButton(ag, "Terapkan", function() doApply() end, "primary")
 mkButton(ag, "Kembalikan", function()
     local target = selectedTarget
     if not target then return end
@@ -2256,6 +2369,255 @@ new("UIPadding", {
     PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6),
 }, avatarLogLbl)
 
+-- ===== Sub-tab Katalog =====
+local HttpService = game:GetService("HttpService")
+local CATALOG_FILE = "VisualShader_Katalog.json"
+local catalog = {
+    {cat = "Boys", name = "Boys 1", id = 9101259798},
+    {cat = "Boys", name = "Boys 2", id = 682355868},
+    {cat = "Boys", name = "Boys 3", id = 10032275675},
+    {cat = "Girls", name = "Girls 1", id = 9181935703},
+    {cat = "Girls", name = "Girls 2", id = 7843828496},
+    {cat = "Girls", name = "Girls 3", id = 9539528004},
+}
+local catCurrent = "Boys"
+local selectedEntry = nil
+
+-- Simpanan katalog disimpan ke file kalau executor mendukung writefile
+local function saveCatalog()
+    local list = {}
+    for _, e in ipairs(catalog) do
+        if e.cat == "Simpanan" then table.insert(list, {name = e.name, id = e.id}) end
+    end
+    pcall(function() writefile(CATALOG_FILE, HttpService:JSONEncode(list)) end)
+end
+pcall(function()
+    if isfile and readfile and isfile(CATALOG_FILE) then
+        for _, e in ipairs(HttpService:JSONDecode(readfile(CATALOG_FILE))) do
+            if type(e.id) == "number" then
+                table.insert(catalog, {cat = "Simpanan", name = tostring(e.name), id = e.id})
+            end
+        end
+    end
+end)
+
+mkHeader(catGroup, "Pratinjau 3D")
+local previewVp = new("ViewportFrame", {Size = UDim2.new(1, 0, 0, 150), BackgroundColor3 = C_SURF, BorderSizePixel = 0}, catGroup)
+corner(previewVp, 8)
+local vpCam = Instance.new("Camera")
+vpCam.Parent = previewVp
+previewVp.CurrentCamera = vpCam
+local vpWorld = Instance.new("WorldModel")
+vpWorld.Parent = previewVp
+local previewConn, previewToken = nil, 0
+
+local function clearPreview()
+    if previewConn then
+        previewConn:Disconnect()
+        previewConn = nil
+    end
+    vpWorld:ClearAllChildren()
+end
+
+local function loadPreview(userId)
+    clearPreview()
+    previewToken = previewToken + 1
+    local token = previewToken
+    setStatus("Memuat pratinjau...")
+    task.spawn(function()
+        local okk, model = pcall(function() return Players:CreateHumanoidModelFromUserId(userId) end)
+        if token ~= previewToken then
+            if okk and model then pcall(function() model:Destroy() end) end
+            return
+        end
+        if not okk or not model then
+            setStatus("Pratinjau gagal: " .. short(model))
+            return
+        end
+        model.Parent = vpWorld
+        local hrp = model:FindFirstChild("HumanoidRootPart")
+        if not hrp then
+            setStatus("Pratinjau gagal: model tanpa HumanoidRootPart")
+            return
+        end
+        hrp.Anchored = true
+        local size = model:GetExtentsSize()
+        local dist = math.max(size.X, size.Y, size.Z) * 1.3
+        vpCam.CFrame = CFrame.new(Vector3.new(0, size.Y / 2.5, dist), Vector3.new(0, size.Y / 2.5, 0))
+        local angle = 0
+        previewConn = RS.RenderStepped:Connect(function(dt)
+            if not alive or not model.Parent or not hrp.Parent then
+                if previewConn then previewConn:Disconnect(); previewConn = nil end
+                return
+            end
+            if not (catGroup.Visible and win.Visible) then return end -- hemat tenaga saat tidak terlihat
+            angle = angle + dt * 40
+            hrp.CFrame = CFrame.Angles(0, math.rad(angle), 0)
+        end)
+        setStatus("Pratinjau dimuat")
+    end)
+end
+
+mkHeader(catGroup, "Katalog avatar")
+local catGrid = mkGrid(catGroup, 3)
+local catBtns = {}
+local cardFrame = new("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1}, catGroup)
+new("UIGridLayout", {
+    CellSize = UDim2.new(0.25, -6, 0, 90), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder,
+}, cardFrame)
+
+local selectEntry
+local function renderCatalog()
+    for k, b in pairs(catBtns) do
+        b.BackgroundColor3 = (k == catCurrent) and C_ACCENT or C_SURF2
+    end
+    for _, c in ipairs(cardFrame:GetChildren()) do
+        if c:IsA("TextButton") then c:Destroy() end
+    end
+    orders[cardFrame] = 0
+    for _, e in ipairs(catalog) do
+        if e.cat == catCurrent then
+            local card = new("TextButton", {
+                BackgroundColor3 = (e == selectedEntry) and C_ACCENT or C_SURF2, Text = "", AutoButtonColor = false,
+            }, cardFrame)
+            corner(card, 8)
+            local img = new("ImageLabel", {
+                Size = UDim2.new(1, -8, 0, 58), Position = UDim2.new(0, 4, 0, 4), BackgroundColor3 = C_TRACK,
+                BorderSizePixel = 0, ScaleType = Enum.ScaleType.Crop, Image = "",
+            }, card)
+            corner(img, 6)
+            new("TextLabel", {
+                Size = UDim2.new(1, -6, 0, 24), Position = UDim2.new(0, 3, 0, 64), BackgroundTransparency = 1,
+                Text = e.name, TextColor3 = C_TEXT, TextSize = 10, Font = FONT, TextWrapped = true,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+            }, card)
+            task.spawn(function()
+                local okt, tex = pcall(function()
+                    return (Players:GetUserThumbnailAsync(e.id, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100))
+                end)
+                if okt and tex and img.Parent then img.Image = tex end
+            end)
+            card.MouseButton1Click:Connect(function() selectEntry(e) end)
+        end
+    end
+end
+
+selectEntry = function(e)
+    selectedEntry = e
+    srcMode = "user"
+    srcBox.Text = tostring(e.id)
+    renderMode()
+    renderCatalog()
+    loadPreview(e.id)
+    setStatus("Dipilih: " .. e.name)
+end
+
+for _, name in ipairs({"Boys", "Girls", "Simpanan"}) do
+    catBtns[name] = mkButton(catGrid, name, function()
+        catCurrent = name
+        renderCatalog()
+    end)
+end
+renderCatalog()
+
+local catActions = mkGrid(catGroup, 2)
+mkButton(catActions, "Terapkan avatar ini", function()
+    if not selectedEntry then
+        setStatus("Pilih avatar dari katalog dulu")
+        return
+    end
+    doApply()
+end, "primary")
+mkButton(catActions, "Simpan dari kotak", function()
+    task.spawn(function()
+        local userId, err = resolveUserId(srcBox.Text)
+        if not userId then
+            setStatus(err)
+            return
+        end
+        local okn, name = pcall(function() return Players:GetNameFromUserIdAsync(userId) end)
+        table.insert(catalog, {cat = "Simpanan", name = okn and name or tostring(userId), id = userId})
+        saveCatalog()
+        catCurrent = "Simpanan"
+        renderCatalog()
+        setStatus("Disimpan ke katalog: " .. (okn and name or tostring(userId)))
+    end)
+end)
+mkButton(catGroup, "Hapus pilihan dari Simpanan", function()
+    if selectedEntry and selectedEntry.cat == "Simpanan" then
+        for i, e in ipairs(catalog) do
+            if e == selectedEntry then
+                table.remove(catalog, i)
+                break
+            end
+        end
+        selectedEntry = nil
+        saveCatalog()
+        renderCatalog()
+        setStatus("Dihapus dari katalog")
+    else
+        setStatus("Pilih entri di kategori Simpanan dulu")
+    end
+end, "danger")
+mkNote(catGroup, "Pilih kartu untuk melihat pratinjau 3D, lalu tekan Terapkan avatar ini. Target dan metode diatur di sub-tab Avatar.")
+
+-- ===== Sub-tab Item =====
+local ITEMS = {
+    {name = "Crown 8 Bit", id = 10159600649},
+    {name = "8-Bit Extra Life", id = 10159606132},
+    {name = "8-Bit HP Bar", id = 10159610478},
+    {name = "8-Bit Roblox Coin", id = 10159622004},
+    {name = "8-Bit Tabby Cat", id = 10159617728},
+}
+mkHeader(itemGroup, "Item (aksesori)")
+mkNote(itemGroup, "Hanya untuk karakter kamu sendiri dan hanya terlihat di layarmu. Item dimuat dari asset ID, jadi butuh executor yang mendukung GetObjects.")
+local itemGrid = mkGrid(itemGroup, 2)
+local itemBtns = {}
+local function renderItems()
+    for id, b in pairs(itemBtns) do
+        b.BackgroundColor3 = equippedItems[id] and Color3.fromRGB(60, 160, 100) or C_SURF2
+    end
+end
+for _, it in ipairs(ITEMS) do
+    itemBtns[it.id] = mkButton(itemGrid, it.name, function()
+        task.spawn(function()
+            if equippedItems[it.id] then
+                removeItem(it.id)
+                setStatus("Dilepas: " .. it.name)
+            else
+                setStatus("Memuat " .. it.name .. "...")
+                local okk, err = addItem(it.id)
+                setStatus(okk and ("Dipasang: " .. it.name) or ("Gagal: " .. tostring(err)))
+            end
+            renderItems()
+        end)
+    end)
+end
+renderItems()
+
+mkHeader(itemGroup, "Asset ID kustom")
+local itemBox = mkBox(itemGroup, "Asset ID aksesori")
+local itemActions = mkGrid(itemGroup, 2)
+mkButton(itemActions, "Tambah", function()
+    task.spawn(function()
+        local idText = string.match(itemBox.Text or "", "%d+")
+        if not idText then
+            setStatus("Isi asset ID dulu")
+            return
+        end
+        setStatus("Memuat item...")
+        local okk, err = addItem(tonumber(idText))
+        setStatus(okk and "Item dipasang" or ("Gagal: " .. tostring(err)))
+        renderItems()
+    end)
+end, "primary")
+mkButton(itemActions, "Lepas semua", function()
+    for id in pairs(equippedItems) do removeItem(id) end
+    renderItems()
+    setStatus("Semua item dilepas")
+end, "danger")
+
+showSub("main")
 showTab("Visual")
 
 -- Dipanggil otomatis kalau script ini dijalankan lagi (membersihkan instance lama)
@@ -2265,6 +2627,8 @@ env.__VisualShaderCleanup = function()
     pcall(wetRestore)
     pcall(function() for p in pairs(swaps) do stopSwap(p) end end)
     pcall(function() for p in pairs(directState) do restoreDirect(p) end end)
+    pcall(function() for id in pairs(equippedItems) do removeItem(id) end end)
+    pcall(clearPreview)
     for _, c in ipairs(avatarConns) do pcall(function() c:Disconnect() end) end
     pcall(function() if fcOn then setFreecam(false) end end)
     pcall(function() sg:Destroy() end)
