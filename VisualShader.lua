@@ -1,26 +1,42 @@
 -- Visual Shader + Freecam + Clone Avatar (client-side, untuk executor)
 -- Isi: 1) Efek visual & lantai basah  2) Preset & skybox  3) Freecam
 --      4) Avatar (ganti langsung / salinan, katalog, pratinjau 3D, item)  5) UI bertab
-local Lighting = game:GetService("Lighting")
-local UIS = game:GetService("UserInputService")
-local RS = game:GetService("RunService")
-local Players = game:GetService("Players")
-local plr = Players.LocalPlayer
-local cam = workspace.CurrentCamera
+local __VS_ok, __VS_err = xpcall(function()
+local Lighting, UIS, RS, Players, plr, cam, env, alive, get, had
+local cc, bloom, dof, rays, atm, clouds, blur, DOF_DEF, dofParentMode, dofLock
+local dofTarget, dofVals, setDOF, killOtherDOFs, S, keyOf, orig, saved, getObj, add
+local wet, wetMat, wetScanned, needScan, needUpdate, needRescan, wetAll, setWet, wetRestore, hooks
+local EXTRA_DISPLAY, refreshers, refreshAll, byName, origAtm, resetValue, skyStars, skyFacesCfg, skyExtra, atmCfg
+local origShadows, shadowsOverride, skyFxOn, refreshSky, reapplyExtras, skyGet, setSkyExtra, SKY_SLIDERS, PRESETS, statusLbl
+local SKYBOXES, loadSkyPack, setSlider, applySkyId, SKY_PACKS, applySkyPack, applyPreset, resetAll, setStatus, logLbl
+local testAllSkies, fcOn, pos, yaw, pitch, up, down, camSpeed, lookInput, onFreecamUI
+local setFreecam, avatarConns, swaps, avatarAuto, avatarMethod, short, directState, restoreDirect, resolveUserId, stopSwap
+local equippedItems, addItem, removeItem, applyAvatar, sg, C_BG, C_SURF, C_SURF2, C_TRACK, C_TEXT
+local C_MUTED, C_ACCENT, C_DANGER, FONT, FONT_B, orders, new, corner, stroke, mkHeader
+local mkNote, mkButton, mkGrid, mkToggle, mkBox, swatchUpdaters, mkSlider, win, pages, tabBtns
+local tabBars, showTab, mainGroup, catGroup, itemGroup, showSub, apage, doApply, selectedTarget, selectedSource
+local srcMode, avatarLogLbl, setAvatarLog, mkPlayerList, userGroup, playerGroup, renderMode, clearPreview
+do
+Lighting = game:GetService("Lighting")
+UIS = game:GetService("UserInputService")
+RS = game:GetService("RunService")
+Players = game:GetService("Players")
+plr = Players.LocalPlayer
+cam = workspace.CurrentCamera
 
 -- Satu instance saja: kalau script dijalankan ulang, instance lama dibersihkan dulu
-local env = (getgenv and getgenv()) or _G
+env = (getgenv and getgenv()) or _G
 if env.__VisualShaderCleanup then pcall(env.__VisualShaderCleanup) end
-local alive = true
+alive = true
 
-local function get(cls, parent)
+function get(cls, parent)
     local o = parent:FindFirstChildOfClass(cls) or Instance.new(cls)
     o.Parent = parent
     return o
 end
 
 -- Catat efek mana yang memang sudah ada dari game (dipakai tombol Reset)
-local had = {
+had = {
     cc     = Lighting:FindFirstChildOfClass("ColorCorrectionEffect") ~= nil,
     bloom  = Lighting:FindFirstChildOfClass("BloomEffect") ~= nil,
     rays   = Lighting:FindFirstChildOfClass("SunRaysEffect") ~= nil,
@@ -31,17 +47,17 @@ local had = {
     terrain = true,
 }
 
-local cc     = get("ColorCorrectionEffect", Lighting)
-local bloom  = get("BloomEffect", Lighting)
-local dof = Lighting:FindFirstChild("TestDOF")
+cc     = get("ColorCorrectionEffect", Lighting)
+bloom  = get("BloomEffect", Lighting)
+dof = Lighting:FindFirstChild("TestDOF")
     or (cam and cam:FindFirstChild("TestDOF"))
     or Instance.new("DepthOfFieldEffect")
 dof.Name = "TestDOF"
 dof.Parent = dof.Parent or Lighting
-local rays   = get("SunRaysEffect", Lighting)
-local atm    = get("Atmosphere", Lighting)
-local clouds = get("Clouds", workspace.Terrain)
-local blur   = get("BlurEffect", Lighting)
+rays   = get("SunRaysEffect", Lighting)
+atm    = get("Atmosphere", Lighting)
+clouds = get("Clouds", workspace.Terrain)
+blur   = get("BlurEffect", Lighting)
 if not had.blur then blur.Size = 0 end -- efek buatan script tidak boleh mengaburkan layar
 
 -- Pastikan efek aktif, dan matikan efek duplikat bawaan game yang bisa menimpa
@@ -55,17 +71,17 @@ end
 cc.Enabled, bloom.Enabled, rays.Enabled, blur.Enabled = true, true, true, true
 
 -- DOF: instance sendiri, nilai awal langsung terlihat (dekat tajam, jauh blur)
-local DOF_DEF = {far = 0.8, near = 0, focus = 20, radius = 10}
-local dofParentMode = (dof.Parent == Lighting) and "Lighting" or "Camera"
-local dofLock = true
+DOF_DEF = {far = 0.8, near = 0, focus = 20, radius = 10}
+dofParentMode = (dof.Parent == Lighting) and "Lighting" or "Camera"
+dofLock = true
 
-local function dofTarget()
+function dofTarget()
     return dofParentMode == "Camera" and workspace.CurrentCamera or Lighting
 end
 
-local dofVals = {far = DOF_DEF.far, near = DOF_DEF.near, focus = DOF_DEF.focus, radius = DOF_DEF.radius}
+dofVals = {far = DOF_DEF.far, near = DOF_DEF.near, focus = DOF_DEF.focus, radius = DOF_DEF.radius}
 
-local function setDOF(far, near, focus, radius)
+function setDOF(far, near, focus, radius)
     dofVals.far, dofVals.near, dofVals.focus, dofVals.radius = far, near, focus, radius
     dof.Enabled = true
     dof.FarIntensity = far
@@ -86,7 +102,7 @@ local function otherDOFs()
     return list
 end
 
-local function killOtherDOFs()
+function killOtherDOFs()
     for _, e in ipairs(otherDOFs()) do e.Enabled = false end
 end
 
@@ -101,12 +117,12 @@ RS.Heartbeat:Connect(function()
     killOtherDOFs()
 end)
 
-local S = {}
-local keyOf, orig = {}, {}
-local saved = {} -- nilai slider yang sudah kamu atur (dipakai ulang setelah ganti map)
+S = {}
+keyOf, orig = {}, {}
+saved = {} -- nilai slider yang sudah kamu atur (dipakai ulang setelah ganti map)
 
 -- Objek diambil saat dipakai (bukan disimpan), supaya tetap benar kalau efeknya dibuat ulang
-local getObj = {
+getObj = {
     cc     = function() return cc end,
     bloom  = function() return bloom end,
     rays   = function() return rays end,
@@ -118,12 +134,14 @@ local getObj = {
     terrain = function() return workspace.Terrain end,
 }
 
-local function add(name, min, max, key, p)
+function add(name, min, max, key, p)
     local f = getObj[key]
     keyOf[name] = key
     table.insert(S, {name, min, max, function() return f()[p] end, function(v) f()[p] = v end})
 end
 
+end
+do
 -- Warna
 add("Saturation", -1, 2, "cc", "Saturation")
 add("Contrast", -1, 1, "cc", "Contrast")
@@ -172,10 +190,10 @@ add("Cloud Cover", 0, 1, "clouds", "Cover")
 add("Cloud Density", 0, 1, "clouds", "Density")
 
 -- ===== Lantai basah (Reflectance) - hanya terlihat di layarmu =====
-local wet, wetMat = 0, true
+wet, wetMat = 0, true
 local wetKeep = 0.7 -- seberapa banyak tekstur/decal asli part dipertahankan (1 = tidak diubah)
-local wetScanned, needScan, needUpdate, needRescan = false, false, false, false
-local wetAll = false -- false = hanya lantai, true = semua part besar
+wetScanned, needScan, needUpdate, needRescan = false, false, false, false
+wetAll = false -- false = hanya lantai, true = semua part besar
 local floors = env.__VS_FLOORS or {} -- part -> {Reflectance asli, Material asli, {tekstur}}
 env.__VS_FLOORS = floors -- dibagi antar instance supaya nilai asli tidak hilang saat script dijalankan ulang
 local pendingParts = {}
@@ -238,14 +256,14 @@ local function wetPart(p)
     applyWet(p, o)
 end
 
-local function setWet(v)
+function setWet(v)
     if v == wet then return end
     wet = v
     if v > 0 and not wetScanned then needScan = true end
     needUpdate = true
 end
 
-local function wetRestore()
+function wetRestore()
     for p, o in pairs(floors) do
         pcall(function()
             if p.Parent then
@@ -271,8 +289,8 @@ end
 table.insert(S, {"Tekstur Dipertahankan", 0, 1, function() return wetKeep end, setWetKeep})
 
 -- ===== Opsi lanjutan (properti Lighting, Atmosphere, Clouds, Terrain, kamera) =====
-local hooks = {}
-local EXTRA_DISPLAY = {}
+hooks = {}
+EXTRA_DISPLAY = {}
 local CH_NAME = {R = "merah", G = "hijau", B = "biru"}
 
 local function addColor(prefix, key, prop, label)
@@ -320,8 +338,8 @@ addX("Air Wave Size", "Ukuran gelombang air", 0, 1, "terrain", "WaterWaveSize")
 addX("Air Wave Speed", "Kecepatan gelombang air", 0, 100, "terrain", "WaterWaveSpeed")
 
 -- Daftar penyegar slider (diisi oleh UI)
-local refreshers = {}
-local function refreshAll()
+refreshers = {}
+function refreshAll()
     for _, f in ipairs(refreshers) do pcall(f) end
 end
 
@@ -387,30 +405,33 @@ local NEUTRAL = {
 }
 
 -- Nilai awal (sebelum kamu mengubah apa pun) untuk tombol Reset
-local byName = {}
+byName = {}
 for _, sl in ipairs(S) do
-    orig[sl[1]] = sl[4]()
+    local okv, v0 = pcall(sl[4])
+    orig[sl[1]] = okv and v0 or nil
     byName[sl[1]] = sl
 end
-local origAtm = {Color = atm.Color, Decay = atm.Decay}
+origAtm = {Color = atm.Color, Decay = atm.Decay}
 
-local function resetValue(name)
+function resetValue(name)
     local k = keyOf[name]
     if k == nil then return NEUTRAL[name] end
     if k == "light" or had[k] then return orig[name] end
     return NEUTRAL[name] -- efek ini dibuat oleh script, jadi "semula" = netral
 end
 
+end
+do
 -- Skybox
 local skyFaces = {"SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp"}
 local SKY_PROPS = {"StarCount", "SunTextureId", "MoonTextureId", "SunAngularSize", "MoonAngularSize",
                    "CelestialBodiesShown", "SkyboxOrientation"}
-local skyStars, skyFacesCfg, skyExtra = nil, nil, nil
+skyStars, skyFacesCfg, skyExtra = nil, nil, nil
 local skyOrig, mySky = nil, nil
-local atmCfg = nil
-local origShadows = Lighting.GlobalShadows
-local shadowsOverride = nil
-local skyFxOn = true -- ikut terapkan efek bawaan aset skybox (bloom, atmosfer, dll)
+atmCfg = nil
+origShadows = Lighting.GlobalShadows
+shadowsOverride = nil
+skyFxOn = true -- ikut terapkan efek bawaan aset skybox (bloom, atmosfer, dll)
 
 local function setSkyProp(sk, k, v)
     pcall(function() sk[k] = v end)
@@ -443,7 +464,7 @@ local function skyWanted()
     return skyStars ~= nil or skyFacesCfg ~= nil or skyExtra ~= nil
 end
 
-local function refreshSky()
+function refreshSky()
     if not skyWanted() then
         if skyOrig ~= nil then restoreSky() end
         return
@@ -477,7 +498,7 @@ local function refreshSky()
 end
 
 -- Dipanggil berkala oleh loop pemulihan (warna atmosfer + skybox)
-local function reapplyExtras()
+function reapplyExtras()
     pcall(function()
         if atmCfg then
             atm.Color = atmCfg.Color
@@ -499,7 +520,7 @@ hooks.onAtmColor = function()
 end
 
 -- Pengaturan langit (Sky) langsung dari slider
-local function skyGet(prop, default)
+function skyGet(prop, default)
     local sk = Lighting:FindFirstChildOfClass("Sky")
     if sk then
         local okp, v = pcall(function() return sk[prop] end)
@@ -508,7 +529,7 @@ local function skyGet(prop, default)
     return default
 end
 
-local function setSkyExtra(k, v)
+function setSkyExtra(k, v)
     local t = {}
     if skyExtra then
         for kk, vv in pairs(skyExtra) do t[kk] = vv end
@@ -531,7 +552,7 @@ local function setOrient(axis, v)
     setSkyExtra("SkyboxOrientation", Vector3.new(axis == "X" and v or o.X, axis == "Y" and v or o.Y, axis == "Z" and v or o.Z))
 end
 
-local SKY_SLIDERS = {
+SKY_SLIDERS = {
     {"Jumlah Bintang", 0, 5000, function() return skyGet("StarCount", 0) end, setSkyStars},
     {"Ukuran Matahari", 0, 21, function() return skyGet("SunAngularSize", 21) end, function(v) setSkyExtra("SunAngularSize", v) end},
     {"Ukuran Bulan", 0, 11, function() return skyGet("MoonAngularSize", 11) end, function(v) setSkyExtra("MoonAngularSize", v) end},
@@ -542,7 +563,7 @@ local SKY_SLIDERS = {
 
 -- Data preset
 local C = Color3.fromRGB
-local PRESETS = {
+PRESETS = {
     {name = "Sinematik",
      v = {Saturation = -0.05, Contrast = 0.25, Brightness = -0.02,
           ["Tint R"] = 1, ["Tint G"] = 0.95, ["Tint B"] = 0.88,
@@ -632,11 +653,11 @@ local PRESETS = {
      atm = {C(110, 70, 180), C(70, 40, 140)}, skyPack = "Nebula Galaxy"},
 }
 
-local statusLbl -- diisi saat UI preset dibuat
+-- diisi saat UI preset dibuat
 
 -- Skybox dari Creator Store: ID aset biasanya berupa Model yang berisi objek Sky,
 -- jadi dimuat lewat GetObjects lalu 6 gambar sisinya dipakai.
-local SKYBOXES = {
+SKYBOXES = {
     {"Galaxy Night", 97217807432993},
     {"Cells Sky", 131695405187978},
     {"Pink Sky", 8202961731},
@@ -680,7 +701,7 @@ local function readFx(pack, inst, seen)
 end
 
 -- Muat aset skybox: 6 gambar sisi + pengaturan Sky (matahari, bulan, bintang) + efek di dalamnya
-local function loadSkyPack(id)
+function loadSkyPack(id)
     if skyCache[id] then return skyCache[id] end
 
     -- Coba beberapa cara memuat aset (tergantung dukungan executor)
@@ -732,16 +753,18 @@ local function loadSkyPack(id)
     return pack
 end
 
-local function setSlider(name, v, persist)
+function setSlider(name, v, persist)
     local sl = byName[name]
     if not sl then return end
     pcall(sl[5], v)
     saved[name] = persist and v or nil
 end
 
+end
+do
 -- Pasang skybox dari aset Creator Store.
 -- withFx: ikut terapkan efek di dalam aset (bloom, atmosfer, dll); keepStars: pakai jumlah bintang dari preset
-local function applySkyId(id, label, withFx, keepStars)
+function applySkyId(id, label, withFx, keepStars)
     if withFx == nil then withFx = skyFxOn end
     if statusLbl then statusLbl.Text = "Memuat skybox " .. label .. "..." end
     task.spawn(function()
@@ -767,7 +790,7 @@ local function applySkyId(id, label, withFx, keepStars)
 end
 
 -- Skybox tetap (6 gambar sisi sudah diketahui, tidak perlu memuat aset)
-local SKY_PACKS = {
+SKY_PACKS = {
     {name = "Space Sky",
      faces = {"16262356578", "16262358026", "16262360469", "16262362003", "16262363873", "16262366016"},
      sun = "rbxasset://sky/sun.jpg", moon = "rbxasset://sky/moon.jpg", stars = 3000},
@@ -788,7 +811,7 @@ local function toAsset(v)
     return v
 end
 
-local function applySkyPack(pk, quiet)
+function applySkyPack(pk, quiet)
     local faces = {}
     for i, id in ipairs(pk.faces) do faces[i] = toAsset(id) end
     skyFacesCfg = faces
@@ -801,7 +824,7 @@ local function applySkyPack(pk, quiet)
     if not quiet and statusLbl then statusLbl.Text = "Skybox: " .. pk.name end
 end
 
-local function applyPreset(p)
+function applyPreset(p)
     for _, sl in ipairs(S) do
         local name = sl[1]
         local v = p.v[name]
@@ -837,7 +860,7 @@ local function applyPreset(p)
     end
 end
 
-local function resetAll()
+function resetAll()
     needUpdate = true
     shadowsOverride = nil
     pcall(function() Lighting.GlobalShadows = origShadows end)
@@ -855,12 +878,12 @@ local function resetAll()
     if statusLbl then statusLbl.Text = "Semua dikembalikan ke awal" end
 end
 
-local function setStatus(t)
+function setStatus(t)
     if statusLbl then statusLbl.Text = t end
 end
 
 -- Hasil tes skybox (diisi oleh UI)
-local logLbl
+
 local function setLog(t)
     if logLbl then
         logLbl.Text = t
@@ -868,7 +891,7 @@ local function setLog(t)
     end
 end
 
-local function testAllSkies()
+function testAllSkies()
     task.spawn(function()
         local lines = {}
         for _, sb in ipairs(SKYBOXES) do
@@ -968,16 +991,16 @@ workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
 end)
 
 -- ===== FREECAM =====
-local fcOn = false
+fcOn = false
 local rmbDown = false
 local prevBehavior = Enum.MouseBehavior.Default
-local pos, yaw, pitch = Vector3.zero, 0, 0
-local up, down = false, false
-local camSpeed = 0.25 -- bisa diatur lewat slider di tab Kamera
-local lookInput = nil
-local onFreecamUI -- diisi oleh UI
+pos, yaw, pitch = Vector3.zero, 0, 0
+up, down = false, false
+camSpeed = 0.25 -- bisa diatur lewat slider di tab Kamera
+lookInput = nil
+-- diisi oleh UI
 
-local function setFreecam(on)
+function setFreecam(on)
     fcOn = on
     local char = plr.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -1047,15 +1070,17 @@ end)
 -- ===== CLONE AVATAR (hanya terlihat di layarmu) =====
 -- Cara kerja: membuat model avatar sumber, menyembunyikan karakter asli target di layarmu,
 -- lalu model itu mengikuti posisi dan gerakan karakter target setiap frame.
-local avatarConns = {}
-local swaps = {}          -- [Player] = {clone, pairs, hidden, rhrp, offsetY, addConn}
-local avatarAuto = true   -- pasang ulang saat target respawn
-local avatarMethod = "auto" -- "auto", "direct" (ganti langsung), "clone" (salinan yang mengikuti)
+avatarConns = {}
+swaps = {}          -- [Player] = {clone, pairs, hidden, rhrp, offsetY, addConn}
+avatarAuto = true   -- pasang ulang saat target respawn
+avatarMethod = "auto" -- "auto", "direct" (ganti langsung), "clone" (salinan yang mengikuti)
 
-local function short(x) return string.sub(tostring(x), 1, 70) end
+function short(x) return string.sub(tostring(x), 1, 70) end
 
+end
+do
 -- ===== Metode "Ganti langsung" (terinspirasi script video: ApplyDescriptionClientServer) =====
-local directState = {}   -- [Player] = {desc, origDesc, origSig, snap}
+directState = {}   -- [Player] = {desc, origDesc, origSig, snap}
 local OUTFIT_CLASSES = {"Accessory", "Hat", "Shirt", "Pants", "ShirtGraphic", "BodyColors", "CharacterMesh"}
 
 local function isOutfitPiece(c)
@@ -1126,7 +1151,20 @@ local function restoreSnapshot(char, hum, st)
     end
 end
 
--- Mengembalikan (berhasil?, cara / alasan gagal)
+-- Bandingkan deskripsi yang diinginkan dengan yang benar-benar terpasang di karakter
+local BODY_KEYS = {"Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg", "Shirt", "Pants"}
+local function descMismatch(hum, desc)
+    local oka, applied = pcall(function() return hum:GetAppliedDescription() end)
+    if not oka or not applied then return nil end -- tidak bisa diverifikasi
+    local bad = {}
+    for _, k in ipairs(BODY_KEYS) do
+        local okk, a, b = pcall(function() return applied[k], desc[k] end)
+        if okk and a ~= b then table.insert(bad, k) end
+    end
+    return bad
+end
+
+-- Mengembalikan (berhasil?, cara / alasan gagal, daftar bagian yang belum berubah)
 local function applyDirect(target, kind, value)
     local char = target.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1177,10 +1215,19 @@ local function applyDirect(target, kind, value)
         directState[target] = nil
         return false, oka and "tidak ada pakaian yang terpasang" or how
     end
-    return true, how
+
+    -- Badan dan pakaian bisa lebih lambat terpasang dibanding aksesori, jadi cek beberapa kali
+    local bad = {}
+    local t2 = os.clock() + 4
+    repeat
+        bad = descMismatch(hum, desc) or {}
+        if #bad == 0 then break end
+        task.wait(0.5)
+    until os.clock() > t2
+    return true, how, bad
 end
 
-local function restoreDirect(target)
+function restoreDirect(target)
     local st = directState[target]
     if not st then return false end
     directState[target] = nil
@@ -1197,7 +1244,7 @@ local function restoreDirect(target)
     return true
 end
 
-local function resolveUserId(text)
+function resolveUserId(text)
     text = string.match(text or "", "^%s*(.-)%s*$")
     text = (string.gsub(text, "^@", ""))
     if text == "" then return nil, "Isi username atau User ID dulu" end
@@ -1322,7 +1369,7 @@ local function linkSwap(target, sw)
     return true
 end
 
-local function stopSwap(target)
+function stopSwap(target)
     local sw = swaps[target]
     if not sw then return false end
     swaps[target] = nil
@@ -1393,7 +1440,7 @@ end
 
 -- ===== Item / aksesori (hanya karakter sendiri, hanya terlihat di layarmu) =====
 -- Di game sendiri, server memakai InsertService:LoadAsset. Di executor kita memakai GetObjects.
-local equippedItems = {}   -- [assetId] = Accessory yang sedang terpasang
+equippedItems = {}   -- [assetId] = Accessory yang sedang terpasang
 local itemTemplates = {}   -- cache Accessory per asset
 
 local function loadAccessoryTemplate(id)
@@ -1433,7 +1480,7 @@ local function loadAccessoryTemplate(id)
     return tpl
 end
 
-local function addItem(id)
+function addItem(id)
     if equippedItems[id] and equippedItems[id].Parent then return false, "item sudah terpasang" end
     local char = plr.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1450,7 +1497,7 @@ local function addItem(id)
     return true
 end
 
-local function removeItem(id)
+function removeItem(id)
     local acc = equippedItems[id]
     equippedItems[id] = nil
     if acc then
@@ -1469,17 +1516,28 @@ local function reapplyItems()
 end
 
 -- Pilih metode sesuai pengaturan: langsung, salinan, atau otomatis (langsung dulu, lalu salinan)
-local function applyAvatar(target, kind, value)
+function applyAvatar(target, kind, value)
     local log = {}
     if avatarMethod ~= "clone" then
-        local okd, info = applyDirect(target, kind, value)
-        if okd then
+        local okd, info, bad = applyDirect(target, kind, value)
+        local partial = okd and bad and #bad > 0
+        if okd and not partial then
             stopSwap(target)
             if target == plr then reapplyItems() end
             return true, "langsung: " .. tostring(info)
         end
-        table.insert(log, "Langsung: " .. tostring(info))
-        if avatarMethod == "direct" then return false, table.concat(log, " | ") end
+        if partial then
+            local list = table.concat(bad, ", ")
+            if avatarMethod == "direct" then
+                stopSwap(target)
+                if target == plr then reapplyItems() end
+                return true, "langsung, tapi sebagian belum berubah (" .. list .. ")"
+            end
+            table.insert(log, "Langsung hanya sebagian, belum berubah: " .. list)
+        else
+            table.insert(log, "Langsung: " .. tostring(info))
+            if avatarMethod == "direct" then return false, table.concat(log, " | ") end
+        end
     end
     restoreDirect(target)
     local oks, info = applySwap(target, kind, value)
@@ -1527,7 +1585,7 @@ table.insert(avatarConns, Players.PlayerAdded:Connect(watchPlayer))
 table.insert(avatarConns, Players.PlayerRemoving:Connect(function(p) stopSwap(p); directState[p] = nil end))
 
 -- ===== UI =====
-local sg = Instance.new("ScreenGui")
+sg = Instance.new("ScreenGui")
 sg.Name = "VisualShaderUI"
 sg.ResetOnSpawn = false
 sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
@@ -1539,19 +1597,19 @@ do
 end
 
 -- Warna & font
-local C_BG     = Color3.fromRGB(20, 21, 26)
-local C_SURF   = Color3.fromRGB(30, 31, 38)
-local C_SURF2  = Color3.fromRGB(43, 45, 55)
-local C_TRACK  = Color3.fromRGB(58, 60, 72)
+C_BG     = Color3.fromRGB(20, 21, 26)
+C_SURF   = Color3.fromRGB(30, 31, 38)
+C_SURF2  = Color3.fromRGB(43, 45, 55)
+C_TRACK  = Color3.fromRGB(58, 60, 72)
 local C_LINE   = Color3.fromRGB(62, 64, 78)
-local C_TEXT   = Color3.fromRGB(235, 236, 242)
-local C_MUTED  = Color3.fromRGB(145, 148, 164)
-local C_ACCENT = Color3.fromRGB(64, 148, 255)
-local C_DANGER = Color3.fromRGB(176, 62, 62)
-local FONT, FONT_B = Enum.Font.Gotham, Enum.Font.GothamBold
+C_TEXT   = Color3.fromRGB(235, 236, 242)
+C_MUTED  = Color3.fromRGB(145, 148, 164)
+C_ACCENT = Color3.fromRGB(64, 148, 255)
+C_DANGER = Color3.fromRGB(176, 62, 62)
+FONT, FONT_B = Enum.Font.Gotham, Enum.Font.GothamBold
 
-local orders = setmetatable({}, {__mode = "k"})
-local function new(class, props, parent)
+orders = setmetatable({}, {__mode = "k"})
+function new(class, props, parent)
     local o = Instance.new(class)
     for k, v in pairs(props) do o[k] = v end
     if parent then
@@ -1563,11 +1621,13 @@ local function new(class, props, parent)
     end
     return o
 end
-local function corner(o, r) return new("UICorner", {CornerRadius = UDim.new(0, r or 6)}, o) end
-local function stroke(o, col) return new("UIStroke", {Color = col or C_LINE, Thickness = 1}, o) end
+function corner(o, r) return new("UICorner", {CornerRadius = UDim.new(0, r or 6)}, o) end
+function stroke(o, col) return new("UIStroke", {Color = col or C_LINE, Thickness = 1}, o) end
 
+end
+do
 -- Komponen
-local function mkHeader(parent, text)
+function mkHeader(parent, text)
     return new("TextLabel", {
         Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Text = text,
         TextColor3 = C_MUTED, TextSize = 11, Font = FONT_B,
@@ -1575,7 +1635,7 @@ local function mkHeader(parent, text)
     }, parent)
 end
 
-local function mkNote(parent, text)
+function mkNote(parent, text)
     return new("TextLabel", {
         Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
         Text = text, TextColor3 = C_MUTED, TextSize = 11, Font = FONT, TextWrapped = true,
@@ -1583,7 +1643,7 @@ local function mkNote(parent, text)
     }, parent)
 end
 
-local function mkButton(parent, text, cb, kind)
+function mkButton(parent, text, cb, kind)
     local col = (kind == "primary" and C_ACCENT) or (kind == "danger" and C_DANGER) or C_SURF2
     local b = new("TextButton", {
         Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = col, Text = text,
@@ -1594,7 +1654,7 @@ local function mkButton(parent, text, cb, kind)
     return b
 end
 
-local function mkGrid(parent, cols)
+function mkGrid(parent, cols)
     local g = new("Frame", {
         Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
     }, parent)
@@ -1606,7 +1666,7 @@ local function mkGrid(parent, cols)
     return g
 end
 
-local function mkToggle(parent, text, init, cb)
+function mkToggle(parent, text, init, cb)
     local row = new("TextButton", {
         Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = C_SURF2, Text = "", AutoButtonColor = false,
     }, parent)
@@ -1653,7 +1713,7 @@ local function mkPage(content)
     return p
 end
 
-local function mkBox(parent, placeholder)
+function mkBox(parent, placeholder)
     local b = new("TextBox", {
         Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = C_SURF2, Text = "", PlaceholderText = placeholder,
         PlaceholderColor3 = C_MUTED, TextColor3 = C_TEXT, TextSize = 12, Font = FONT,
@@ -1688,9 +1748,9 @@ local function fmt(v)
 end
 
 -- Slider (satu handler global untuk semua slider)
-local swatchUpdaters = {}
+swatchUpdaters = {}
 local activeDrag = nil
-local function mkSlider(page, sl)
+function mkSlider(page, sl)
     local name, min, max, getv, setv = sl[1], sl[2], sl[3], sl[4], sl[5]
     local row = new("Frame", {Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1}, page)
     new("TextLabel", {
@@ -1753,7 +1813,7 @@ end
 local vp = cam.ViewportSize
 local W = math.clamp(vp.X - 24, 270, 330)
 local H = math.clamp(vp.Y - 100, 250, 390)
-local win = new("Frame", {
+win = new("Frame", {
     Size = UDim2.fromOffset(W, H), Position = UDim2.fromOffset(12, 54),
     BackgroundColor3 = C_BG, BorderSizePixel = 0, ClipsDescendants = true,
 }, sg)
@@ -1783,8 +1843,8 @@ statusLbl = new("TextLabel", {
     TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
 }, win)
 
-local pages, tabBtns, tabBars = {}, {}, {}
-local function showTab(name)
+pages, tabBtns, tabBars = {}, {}, {}
+function showTab(name)
     for n, p in pairs(pages) do p.Visible = (n == name) end
     for n, b in pairs(tabBtns) do
         b.TextColor3 = (n == name) and C_TEXT or C_MUTED
@@ -1910,6 +1970,8 @@ end
 mkHeader(vpage, "Lainnya")
 mkButton(vpage, "Reset semua ke awal", resetAll, "danger")
 
+end
+do
 -- ===== Tab Cahaya =====
 local cpage = pages["Cahaya"]
 local function mkColorGroup(page, title, prefix, getColor)
@@ -2158,9 +2220,9 @@ local function mkGroup()
     return f
 end
 local subGrid = mkGrid(avatarPage, 3)
-local mainGroup, catGroup, itemGroup = mkGroup(), mkGroup(), mkGroup()
+mainGroup, catGroup, itemGroup = mkGroup(), mkGroup(), mkGroup()
 local subBtns = {}
-local function showSub(name)
+function showSub(name)
     mainGroup.Visible = (name == "main")
     catGroup.Visible = (name == "cat")
     itemGroup.Visible = (name == "item")
@@ -2171,21 +2233,21 @@ end
 subBtns.main = mkButton(subGrid, "Avatar", function() showSub("main") end)
 subBtns.cat = mkButton(subGrid, "Katalog", function() showSub("cat") end)
 subBtns.item = mkButton(subGrid, "Item", function() showSub("item") end)
-local apage = mainGroup
-local doApply -- diisi di bawah, dipakai juga oleh Katalog
-local selectedTarget = plr
-local selectedSource = nil
-local srcMode = "user"
+apage = mainGroup
+-- diisi di bawah, dipakai juga oleh Katalog
+selectedTarget = plr
+selectedSource = nil
+srcMode = "user"
 
-local avatarLogLbl
-local function setAvatarLog(t)
+
+function setAvatarLog(t)
     if avatarLogLbl then
         avatarLogLbl.Text = t
         avatarLogLbl.Visible = (t ~= "")
     end
 end
 
-local function mkPlayerList(parent, getSel, setSel)
+function mkPlayerList(parent, getSel, setSel)
     local frame = new("Frame", {
         Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
     }, parent)
@@ -2227,8 +2289,8 @@ end
 mkHeader(apage, "Sumber avatar")
 local modeGrid = mkGrid(apage, 2)
 local modeBtns = {}
-local userGroup, playerGroup
-local function renderMode()
+
+function renderMode()
     for k, b in pairs(modeBtns) do
         b.BackgroundColor3 = (k == srcMode) and C_ACCENT or C_SURF2
     end
@@ -2238,6 +2300,8 @@ end
 modeBtns.user = mkButton(modeGrid, "Username / ID", function() srcMode = "user"; renderMode() end)
 modeBtns.player = mkButton(modeGrid, "Pemain di server", function() srcMode = "player"; renderMode() end)
 
+end
+do
 -- Mode 1: akun mana pun di Roblox
 userGroup = new("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1}, apage)
 new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, userGroup)
@@ -2411,7 +2475,7 @@ local vpWorld = Instance.new("WorldModel")
 vpWorld.Parent = previewVp
 local previewConn, previewToken = nil, 0
 
-local function clearPreview()
+function clearPreview()
     if previewConn then
         previewConn:Disconnect()
         previewConn = nil
@@ -2620,6 +2684,7 @@ end, "danger")
 showSub("main")
 showTab("Visual")
 
+end
 -- Dipanggil otomatis kalau script ini dijalankan lagi (membersihkan instance lama)
 env.__VisualShaderCleanup = function()
     alive = false
@@ -2632,4 +2697,32 @@ env.__VisualShaderCleanup = function()
     for _, c in ipairs(avatarConns) do pcall(function() c:Disconnect() end) end
     pcall(function() if fcOn then setFreecam(false) end end)
     pcall(function() sg:Destroy() end)
+end
+
+end, function(e)
+    local tb = (debug and debug.traceback) and debug.traceback("", 2) or ""
+    return tostring(e) .. tb
+end)
+
+if not __VS_ok then
+    warn("[VisualShader] gagal dimuat: " .. tostring(__VS_err))
+    pcall(function()
+        local holder = (gethui and gethui()) or game:GetService("CoreGui")
+        local g = Instance.new("ScreenGui")
+        g.Name = "VisualShaderError"
+        g.ResetOnSpawn = false
+        g.Parent = holder
+        local t = Instance.new("TextLabel")
+        t.Size = UDim2.new(1, -20, 0, 130)
+        t.Position = UDim2.new(0, 10, 0, 50)
+        t.BackgroundColor3 = Color3.fromRGB(60, 20, 20)
+        t.TextColor3 = Color3.new(1, 1, 1)
+        t.TextWrapped = true
+        t.TextSize = 12
+        t.TextXAlignment = Enum.TextXAlignment.Left
+        t.TextYAlignment = Enum.TextYAlignment.Top
+        t.Text = "Visual Shader gagal dimuat:\n" .. string.sub(tostring(__VS_err), 1, 420)
+        t.Parent = g
+        task.delay(40, function() g:Destroy() end)
+    end)
 end
