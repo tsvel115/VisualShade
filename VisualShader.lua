@@ -1,7 +1,100 @@
 -- Visual Shader + Freecam + Clone Avatar (client-side, untuk executor)
 -- Isi: 1) Efek visual & lantai basah  2) Preset & skybox  3) Freecam
 --      4) Avatar (ganti langsung / salinan, katalog, pratinjau 3D, item)  5) UI bertab
+-- ===== Sistem log (error, peringatan, info) =====
+local rawpcall = pcall
+local Log = {
+    entries = {}, index = {}, counts = {INFO = 0, WARN = 0, ERROR = 0},
+    verbose = false, t0 = os.clock(), max = 400, dirty = false,
+}
+
+function Log.add(level, src, msg)
+    msg = tostring(msg)
+    src = tostring(src)
+    local now = os.clock() - Log.t0
+    Log.counts[level] = (Log.counts[level] or 0) + 1
+    local key = level .. "|" .. src .. "|" .. string.sub(msg, 1, 240)
+    local e = Log.index[key]
+    if e and level ~= "INFO" then
+        e.count = e.count + 1
+        e.t = now
+    else
+        e = {t = now, level = level, src = src, msg = msg, count = 1}
+        table.insert(Log.entries, e)
+        if level ~= "INFO" then Log.index[key] = e end
+        if #Log.entries > Log.max then
+            local old = table.remove(Log.entries, 1)
+            for k, v in pairs(Log.index) do
+                if v == old then Log.index[k] = nil end
+            end
+        end
+    end
+    Log.dirty = true
+    if Log.onAdd then rawpcall(Log.onAdd, level, e) end
+end
+
+-- Penangan error: pesan + traceback singkat (baris pertama menyebut nomor baris script)
+function Log.handler(e)
+    local tb = ""
+    if debug and debug.traceback then
+        local okt, t = rawpcall(debug.traceback, "", 2)
+        if okt and type(t) == "string" then tb = t end
+    end
+    local lines, n = {}, 0
+    for line in string.gmatch(tb, "[^\n]+") do
+        n = n + 1
+        if n > 8 then break end
+        table.insert(lines, line)
+    end
+    return tostring(e) .. ((#lines > 0) and ("\n" .. table.concat(lines, "\n")) or "")
+end
+
+function Log.envInfo()
+    local parts = {}
+    local function add(k, fn)
+        local okv, v = rawpcall(fn)
+        table.insert(parts, k .. "=" .. tostring(okv and v or "?"))
+    end
+    add("executor", function() return (identifyexecutor and (select(1, identifyexecutor()))) or "tidak diketahui" end)
+    add("PlaceId", function() return game.PlaceId end)
+    add("pencahayaan", function() return tostring(game:GetService("Lighting").Technology) end)
+    add("clipboard", function() return ((setclipboard or toclipboard) and "ya") or "tidak" end)
+    add("writefile", function() return (writefile and "ya") or "tidak" end)
+    add("gethui", function() return (gethui and "ya") or "tidak" end)
+    return table.concat(parts, " | ")
+end
+
+-- Pengganti pcall: kalau mode verbose aktif, kegagalan dicatat sebagai peringatan
+local function lpcall(f, ...)
+    local r = table.pack(rawpcall(f, ...))
+    if not r[1] and Log.verbose then Log.add("WARN", "pcall", r[2]) end
+    return table.unpack(r, 1, r.n)
+end
+
+-- Pengganti Connect / task.spawn / task.defer: error dicatat ke log, tidak hilang diam-diam
+local function LogConnect(signal, tag, fn)
+    return signal:Connect(function(...)
+        local okc, err = xpcall(fn, Log.handler, ...)
+        if not okc then Log.add("ERROR", tag, err) end
+    end)
+end
+
+local function LogSpawn(tag, fn, ...)
+    return task.spawn(function(...)
+        local okc, err = xpcall(fn, Log.handler, ...)
+        if not okc then Log.add("ERROR", tag, err) end
+    end, ...)
+end
+
+local function LogDefer(tag, fn, ...)
+    return task.defer(function(...)
+        local okc, err = xpcall(fn, Log.handler, ...)
+        if not okc then Log.add("ERROR", tag, err) end
+    end, ...)
+end
+
 local __VS_ok, __VS_err = xpcall(function()
+local applyStructure, restoreStructure, scanAvatar, structState
 local Lighting, UIS, RS, Players, plr, cam, env, alive, get, had
 local cc, bloom, dof, rays, atm, clouds, blur, DOF_DEF, dofParentMode, dofLock
 local dofTarget, dofVals, setDOF, killOtherDOFs, S, keyOf, orig, saved, getObj, add
@@ -26,7 +119,7 @@ cam = workspace.CurrentCamera
 
 -- Satu instance saja: kalau script dijalankan ulang, instance lama dibersihkan dulu
 env = (getgenv and getgenv()) or _G
-if env.__VisualShaderCleanup then pcall(env.__VisualShaderCleanup) end
+if env.__VisualShaderCleanup then lpcall(env.__VisualShaderCleanup) end
 alive = true
 
 function get(cls, parent)
@@ -110,7 +203,7 @@ setDOF(DOF_DEF.far, DOF_DEF.near, DOF_DEF.focus, DOF_DEF.radius)
 killOtherDOFs()
 
 -- Mode kunci: terapkan ulang tiap frame kalau game menimpa efek
-RS.Heartbeat:Connect(function()
+LogConnect(RS.Heartbeat, "L206 Heartbeat", function()
     if not alive or not dofLock then return end
     if dof.Parent ~= dofTarget() then dof.Parent = dofTarget() end
     setDOF(dofVals.far, dofVals.near, dofVals.focus, dofVals.radius)
@@ -265,7 +358,7 @@ end
 
 function wetRestore()
     for p, o in pairs(floors) do
-        pcall(function()
+        lpcall(function()
             if p.Parent then
                 p.Reflectance = o[1]
                 p.Material = o[2]
@@ -340,18 +433,18 @@ addX("Air Wave Speed", "Kecepatan gelombang air", 0, 100, "terrain", "WaterWaveS
 -- Daftar penyegar slider (diisi oleh UI)
 refreshers = {}
 function refreshAll()
-    for _, f in ipairs(refreshers) do pcall(f) end
+    for _, f in ipairs(refreshers) do lpcall(f) end
 end
 
 -- Worker lantai basah: scan sekali, lalu hanya memproses part baru (misalnya map baru)
-workspace.DescendantAdded:Connect(function(d)
+LogConnect(workspace.DescendantAdded, "L440 DescendantAdded", function(d)
     if alive and wet > 0 and d:IsA("BasePart") then table.insert(pendingParts, d) end
 end)
 
 local wetCycle = 0
-task.spawn(function()
+LogSpawn("L445", function()
     while alive do
-        pcall(function()
+        lpcall(function()
             if needRescan then
                 needRescan = false
                 wetRestore()
@@ -407,7 +500,7 @@ local NEUTRAL = {
 -- Nilai awal (sebelum kamu mengubah apa pun) untuk tombol Reset
 byName = {}
 for _, sl in ipairs(S) do
-    local okv, v0 = pcall(sl[4])
+    local okv, v0 = lpcall(sl[4])
     orig[sl[1]] = okv and v0 or nil
     byName[sl[1]] = sl
 end
@@ -434,14 +527,14 @@ shadowsOverride = nil
 skyFxOn = true -- ikut terapkan efek bawaan aset skybox (bloom, atmosfer, dll)
 
 local function setSkyProp(sk, k, v)
-    pcall(function() sk[k] = v end)
+    lpcall(function() sk[k] = v end)
 end
 
 local function snapshotSky(sk)
     local t = {}
     for _, f in ipairs(skyFaces) do t[f] = sk[f] end
     for _, p in ipairs(SKY_PROPS) do
-        local okp, v = pcall(function() return sk[p] end)
+        local okp, v = lpcall(function() return sk[p] end)
         if okp then t[p] = v end
     end
     return t
@@ -499,7 +592,7 @@ end
 
 -- Dipanggil berkala oleh loop pemulihan (warna atmosfer + skybox)
 function reapplyExtras()
-    pcall(function()
+    lpcall(function()
         if atmCfg then
             atm.Color = atmCfg.Color
             atm.Decay = atmCfg.Decay
@@ -523,7 +616,7 @@ end
 function skyGet(prop, default)
     local sk = Lighting:FindFirstChildOfClass("Sky")
     if sk then
-        local okp, v = pcall(function() return sk[prop] end)
+        local okp, v = lpcall(function() return sk[prop] end)
         if okp then return v end
     end
     return default
@@ -709,7 +802,7 @@ function loadSkyPack(id)
     local errs = {}
     local function try(name, fn)
         if objs then return end
-        local okk, r = pcall(fn)
+        local okk, r = lpcall(fn)
         if okk and typeof(r) == "Instance" then r = {r} end
         if okk and type(r) == "table" and #r > 0 then
             objs = r
@@ -731,7 +824,7 @@ function loadSkyPack(id)
             if inst:IsA("Sky") and not foundSky then
                 foundSky = inst
             else
-                pcall(readFx, pack, inst, seen)
+                lpcall(readFx, pack, inst, seen)
             end
         end
     end
@@ -740,11 +833,11 @@ function loadSkyPack(id)
         pack.faces = {}
         for i, f in ipairs(skyFaces) do pack.faces[i] = foundSky[f] end
         for _, p in ipairs(SKY_PROPS) do
-            local okp, v = pcall(function() return foundSky[p] end)
+            local okp, v = lpcall(function() return foundSky[p] end)
             if okp then pack.sky[p] = v end
         end
     end
-    for _, o in ipairs(objs) do pcall(function() o:Destroy() end) end
+    for _, o in ipairs(objs) do lpcall(function() o:Destroy() end) end
 
     if not pack.faces then
         return nil, "aset termuat tapi tidak ada Sky. Isinya: " .. table.concat(kinds, ", ")
@@ -756,7 +849,7 @@ end
 function setSlider(name, v, persist)
     local sl = byName[name]
     if not sl then return end
-    pcall(sl[5], v)
+    lpcall(sl[5], v)
     saved[name] = persist and v or nil
 end
 
@@ -767,7 +860,7 @@ do
 function applySkyId(id, label, withFx, keepStars)
     if withFx == nil then withFx = skyFxOn end
     if statusLbl then statusLbl.Text = "Memuat skybox " .. label .. "..." end
-    task.spawn(function()
+    LogSpawn("L863", function()
         local pack, err = loadSkyPack(id)
         if not pack then
             if statusLbl then statusLbl.Text = "Gagal (" .. label .. "): " .. tostring(err) end
@@ -843,7 +936,7 @@ function applyPreset(p)
         atmCfg = {Color = p.atm[1], Decay = p.atm[2]}
     else
         atmCfg = nil
-        pcall(function() atm.Color = origAtm.Color; atm.Decay = origAtm.Decay end)
+        lpcall(function() atm.Color = origAtm.Color; atm.Decay = origAtm.Decay end)
     end
     skyStars = p.stars
     skyFacesCfg = nil
@@ -863,15 +956,15 @@ end
 function resetAll()
     needUpdate = true
     shadowsOverride = nil
-    pcall(function() Lighting.GlobalShadows = origShadows end)
+    lpcall(function() Lighting.GlobalShadows = origShadows end)
     for _, sl in ipairs(S) do
         local name = sl[1]
         saved[name] = nil
         local rv = resetValue(name)
-        if rv ~= nil then pcall(sl[5], rv) end
+        if rv ~= nil then lpcall(sl[5], rv) end
     end
     atmCfg = nil
-    pcall(function() atm.Color = origAtm.Color; atm.Decay = origAtm.Decay end)
+    lpcall(function() atm.Color = origAtm.Color; atm.Decay = origAtm.Decay end)
     skyStars, skyFacesCfg, skyExtra = nil, nil, nil
     refreshSky()
     refreshAll()
@@ -892,7 +985,7 @@ local function setLog(t)
 end
 
 function testAllSkies()
-    task.spawn(function()
+    LogSpawn("L988", function()
         local lines = {}
         for _, sb in ipairs(SKYBOXES) do
             setLog(table.concat(lines, "\n") .. (#lines > 0 and "\n" or "") .. "Memeriksa " .. sb[1] .. "...")
@@ -945,7 +1038,7 @@ end
 local function reapplySaved()
     for _, s in ipairs(S) do
         local v = saved[s[1]]
-        if v ~= nil then pcall(s[5], v) end
+        if v ~= nil then lpcall(s[5], v) end
     end
 end
 
@@ -964,7 +1057,7 @@ local busy = false
 local function maintain()
     if busy or not alive then return end
     busy = true
-    pcall(function()
+    lpcall(function()
         ensureEffects()
         reapplySaved()
         reapplyExtras()
@@ -977,17 +1070,17 @@ local function maintain()
     busy = false
 end
 
-task.spawn(function()
+LogSpawn("L1073", function()
     while alive do
         maintain()
         task.wait(0.25)
     end
 end)
-Lighting.ChildRemoved:Connect(function() task.defer(maintain) end)
-Lighting.ChildAdded:Connect(function() task.defer(maintain) end)
-workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+LogConnect(Lighting.ChildRemoved, "L1079 ChildRemoved", function() LogDefer("L1079", maintain) end)
+LogConnect(Lighting.ChildAdded, "L1080 ChildAdded", function() LogDefer("L1080", maintain) end)
+LogConnect(workspace:GetPropertyChangedSignal("CurrentCamera"), "L1081 Text/Visible berubah", function()
     cam = workspace.CurrentCamera
-    task.defer(maintain)
+    LogDefer("L1083", maintain)
 end)
 
 -- ===== FREECAM =====
@@ -1028,21 +1121,21 @@ function setFreecam(on)
 end
 
 -- Putar kamera di HP: geser jari di area kanan layar (lookInput diisi oleh UI)
-UIS.InputChanged:Connect(function(input)
+LogConnect(UIS.InputChanged, "L1124 InputChanged", function(input)
     if fcOn and lookInput ~= nil and input == lookInput then
         yaw = yaw - input.Delta.X * 0.004
         pitch = math.clamp(pitch - input.Delta.Y * 0.004, -1.5, 1.5)
     end
 end)
-UIS.InputBegan:Connect(function(input)
+LogConnect(UIS.InputBegan, "L1130 InputBegan", function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton2 then rmbDown = true end
 end)
-UIS.InputEnded:Connect(function(input)
+LogConnect(UIS.InputEnded, "L1133 InputEnded", function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton2 then rmbDown = false end
     if input == lookInput then lookInput = nil end
 end)
 
-RS.RenderStepped:Connect(function(dt)
+LogConnect(RS.RenderStepped, "L1138 RenderStepped", function(dt)
     if not fcOn then return end
     cam.CameraType = Enum.CameraType.Scriptable
 
@@ -1073,7 +1166,7 @@ end)
 avatarConns = {}
 swaps = {}          -- [Player] = {clone, pairs, hidden, rhrp, offsetY, addConn}
 avatarAuto = true   -- pasang ulang saat target respawn
-avatarMethod = "auto" -- "auto", "direct" (ganti langsung), "clone" (salinan yang mengikuti)
+avatarMethod = "struct" -- "struct" (ubah struktur), "clone" (visual), "direct" (langsung), "auto"
 
 function short(x) return string.sub(tostring(x), 1, 70) end
 
@@ -1114,11 +1207,60 @@ local function wipeOutfit(char)
     end
 end
 
+-- Pasang aksesori ke karakter dengan weld baru. Aksesori hasil Clone masih membawa weld ke karakter sumber;
+-- begitu sumber dihapus, weld itu putus dan aksesori tidak menempel (tampak seperti "tidak ikut dimuat").
+-- Mengembalikan (berhasil?, alasan gagal) dan tidak pernah melempar error.
+local function attachAccessory(hum, char, acc)
+    local h = acc:FindFirstChild("Handle")
+    if h then
+        for _, d in ipairs(h:GetChildren()) do
+            if d:IsA("Weld") or d:IsA("WeldConstraint") or d:IsA("Motor6D") then d:Destroy() end
+        end
+        lpcall(function()
+            h.Anchored = false
+            h.CanCollide = false
+            h.CanTouch = false
+            h.Massless = true
+        end)
+    end
+    local oka, err = lpcall(function() hum:AddAccessory(acc) end)
+    if not oka then return false, short(err) end
+    if not h then return true end
+    task.wait()
+    local function welded()
+        local w = h:FindFirstChildOfClass("Weld")
+        return w ~= nil and w.Part1 ~= nil and w.Part1:IsDescendantOf(char)
+    end
+    if not welded() then
+        local att = h:FindFirstChildOfClass("Attachment")
+        local target
+        if att then
+            for _, d in ipairs(char:GetDescendants()) do
+                if d:IsA("Attachment") and d.Name == att.Name and d.Parent:IsA("BasePart") and not d:IsDescendantOf(acc) then
+                    target = d
+                    break
+                end
+            end
+        end
+        if not (att and target) then return false, "tidak ada titik tempel yang cocok di karakter" end
+        local old = h:FindFirstChildOfClass("Weld")
+        if old then old:Destroy() end
+        local weld = Instance.new("Weld")
+        weld.Name = "AccessoryWeld"
+        weld.Part0 = h
+        weld.Part1 = target.Parent
+        weld.C0 = att.CFrame
+        weld.C1 = target.CFrame
+        weld.Parent = h
+    end
+    return true
+end
+
 -- Terapkan HumanoidDescription lewat API Roblox (coba ClientServer dulu, lalu ApplyDescription biasa)
 local function applyDescViaApi(hum, desc)
-    local ok1, e1 = pcall(function() hum:ApplyDescriptionClientServer(desc) end)
+    local ok1, e1 = lpcall(function() hum:ApplyDescriptionClientServer(desc) end)
     if ok1 then return true, "ApplyDescriptionClientServer" end
-    local ok2, e2 = pcall(function() hum:ApplyDescription(desc) end)
+    local ok2, e2 = lpcall(function() hum:ApplyDescription(desc) end)
     if ok2 then return true, "ApplyDescription" end
     return false, "ClientServer: " .. short(e1) .. " | ApplyDescription: " .. short(e2)
 end
@@ -1129,7 +1271,7 @@ local function applyBodyColors(char, desc)
         bc = Instance.new("BodyColors")
         bc.Parent = char
     end
-    pcall(function()
+    lpcall(function()
         bc.HeadColor3 = desc.HeadColor
         bc.TorsoColor3 = desc.TorsoColor
         bc.LeftArmColor3 = desc.LeftArmColor
@@ -1144,9 +1286,9 @@ local function restoreSnapshot(char, hum, st)
     for _, cl in ipairs(st.snap or {}) do
         local c2 = cl:Clone()
         if c2:IsA("Accessory") or c2:IsA("Hat") then
-            pcall(function() hum:AddAccessory(c2) end)
+            attachAccessory(hum, char, c2)
         else
-            pcall(function() c2.Parent = char end)
+            lpcall(function() c2.Parent = char end)
         end
     end
 end
@@ -1154,11 +1296,11 @@ end
 -- Bandingkan deskripsi yang diinginkan dengan yang benar-benar terpasang di karakter
 local BODY_KEYS = {"Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg", "Shirt", "Pants"}
 local function descMismatch(hum, desc)
-    local oka, applied = pcall(function() return hum:GetAppliedDescription() end)
+    local oka, applied = lpcall(function() return hum:GetAppliedDescription() end)
     if not oka or not applied then return nil end -- tidak bisa diverifikasi
     local bad = {}
     for _, k in ipairs(BODY_KEYS) do
-        local okk, a, b = pcall(function() return applied[k], desc[k] end)
+        local okk, a, b = lpcall(function() return applied[k], desc[k] end)
         if okk and a ~= b then table.insert(bad, k) end
     end
     return bad
@@ -1175,12 +1317,12 @@ local function applyDirect(target, kind, value)
     if kind == "player" then
         local sh = value.Character and value.Character:FindFirstChildOfClass("Humanoid")
         if sh then
-            local okd, d = pcall(function() return sh:GetAppliedDescription() end)
+            local okd, d = lpcall(function() return sh:GetAppliedDescription() end)
             if okd and d then desc = d end
         end
         if not desc then derr = "tidak bisa membaca tampilan pemain sumber" end
     else
-        local okd, d = pcall(function() return Players:GetHumanoidDescriptionFromUserId(value) end)
+        local okd, d = lpcall(function() return Players:GetHumanoidDescriptionFromUserId(value) end)
         if okd and d then desc = d else derr = "data avatar: " .. short(d) end
     end
     if not desc then return false, derr end
@@ -1189,10 +1331,10 @@ local function applyDirect(target, kind, value)
     local st = directState[target]
     if not st then
         st = {snap = {}, origSig = outfitSig(char)}
-        pcall(function() st.origDesc = hum:GetAppliedDescription() end)
+        lpcall(function() st.origDesc = hum:GetAppliedDescription() end)
         for _, c in ipairs(char:GetChildren()) do
             if isOutfitPiece(c) then
-                local okc, cl = pcall(function() return c:Clone() end)
+                local okc, cl = lpcall(function() return c:Clone() end)
                 if okc and cl then table.insert(st.snap, cl) end
             end
         end
@@ -1251,7 +1393,7 @@ function resolveUserId(text)
     local fromUrl = string.match(text, "/users/(%d+)")
     if fromUrl then return tonumber(fromUrl) end
     if string.match(text, "^%d+$") then return tonumber(text) end
-    local okk, id = pcall(function() return Players:GetUserIdFromNameAsync(text) end)
+    local okk, id = lpcall(function() return Players:GetUserIdFromNameAsync(text) end)
     if okk and id then return id end
     return nil, "Username tidak ditemukan"
 end
@@ -1260,23 +1402,23 @@ end
 local function modelFromPlayer(src)
     local ch = src.Character
     if not ch then return nil, "pemain sumber belum punya karakter" end
-    pcall(function() ch.Archivable = true end)
-    local okc, c = pcall(function() return ch:Clone() end)
+    lpcall(function() ch.Archivable = true end)
+    local okc, c = lpcall(function() return ch:Clone() end)
     if not okc or not c then return nil, "gagal menyalin karakter (dilindungi game)" end
     return c
 end
 
 -- Model avatar dari akun mana pun di Roblox (tidak perlu ada di server)
 local function modelFromUserId(userId, rigType, log)
-    local okd, desc = pcall(function() return Players:GetHumanoidDescriptionFromUserId(userId) end)
+    local okd, desc = lpcall(function() return Players:GetHumanoidDescriptionFromUserId(userId) end)
     if okd and desc then
-        local okm, m = pcall(function() return Players:CreateHumanoidModelFromDescription(desc, rigType) end)
+        local okm, m = lpcall(function() return Players:CreateHumanoidModelFromDescription(desc, rigType) end)
         if okm and m then return m end
         table.insert(log, "Model dari deskripsi: " .. short(m))
     else
         table.insert(log, "Data avatar: " .. short(desc))
     end
-    local okm2, m2 = pcall(function() return Players:CreateHumanoidModelFromUserId(userId) end)
+    local okm2, m2 = lpcall(function() return Players:CreateHumanoidModelFromUserId(userId) end)
     if okm2 and m2 then return m2 end
     table.insert(log, "Model dari User ID: " .. short(m2))
     return nil
@@ -1311,7 +1453,7 @@ end
 
 local function unhideReal(sw)
     for inst, old in pairs(sw.hidden or {}) do
-        pcall(function()
+        lpcall(function()
             if inst.Parent then
                 if inst:IsA("BasePart") then inst.Transparency = old else inst.Enabled = old end
             end
@@ -1320,7 +1462,7 @@ local function unhideReal(sw)
     sw.hidden = {}
     sw.parts, sw.emitters = {}, {}
     if sw.addConn then
-        pcall(function() sw.addConn:Disconnect() end)
+        lpcall(function() sw.addConn:Disconnect() end)
         sw.addConn = nil
     end
 end
@@ -1352,7 +1494,7 @@ local function linkSwap(target, sw)
     sw.parts, sw.emitters = {}, {}
     local function hide(d)
         if d == rhrp then return end
-        pcall(function()
+        lpcall(function()
             if d:IsA("BasePart") then
                 if sw.hidden[d] == nil then sw.hidden[d] = d.Transparency end
                 d.Transparency = 1
@@ -1365,7 +1507,7 @@ local function linkSwap(target, sw)
         end)
     end
     for _, d in ipairs(char:GetDescendants()) do hide(d) end
-    sw.addConn = char.DescendantAdded:Connect(hide)
+    sw.addConn = LogConnect(char.DescendantAdded, "L1510 DescendantAdded", hide)
     return true
 end
 
@@ -1374,12 +1516,12 @@ function stopSwap(target)
     if not sw then return false end
     swaps[target] = nil
     unhideReal(sw)
-    pcall(function() sw.clone.model:Destroy() end)
+    lpcall(function() sw.clone.model:Destroy() end)
     return true
 end
 
 -- Satu loop untuk semua avatar: ikuti posisi dan gerakan karakter asli
-RS.RenderStepped:Connect(function()
+LogConnect(RS.RenderStepped, "L1524 RenderStepped", function()
     if not alive then return end
     for _, sw in pairs(swaps) do
         local rhrp = sw.rhrp
@@ -1420,8 +1562,20 @@ local function applySwap(target, kind, value)
     stopSwap(target)
     local prep, err = prepareClone(model)
     if not prep then
-        pcall(function() model:Destroy() end)
+        lpcall(function() model:Destroy() end)
         return false, err
+    end
+    -- Muat dulu mesh dan tekstur supaya avatar tidak tampil sebagai balok polos
+    do
+        local done = false
+        LogSpawn("L1571", function()
+            lpcall(function()
+                game:GetService("ContentProvider"):PreloadAsync(prep.model:GetDescendants())
+            end)
+            done = true
+        end)
+        local limit = os.clock() + 8
+        while not done and os.clock() < limit do task.wait(0.1) end
     end
     prep.model.Parent = workspace
     local sw = {clone = prep, pairs = {}, hidden = {}}
@@ -1435,7 +1589,9 @@ local function applySwap(target, kind, value)
     if prep.rig and prep.rig ~= hum.RigType then
         note = " (tipe rig berbeda, gerakan bisa kurang pas)"
     end
-    return true, label .. note .. " | " .. #sw.parts .. " bagian asli disembunyikan"
+    local jointNote = (#sw.pairs > 0) and (" | " .. #sw.pairs .. " sendi gerakan terhubung")
+        or " | tidak ada sendi gerakan terhubung (avatar bisa kaku)"
+    return true, label .. note .. " | " .. #sw.parts .. " bagian asli disembunyikan" .. jointNote
 end
 
 -- ===== Item / aksesori (hanya karakter sendiri, hanya terlihat di layarmu) =====
@@ -1453,7 +1609,7 @@ local function loadAccessoryTemplate(id)
     }
     for _, m in ipairs(methods) do
         if not objs then
-            local okk, r = pcall(m)
+            local okk, r = lpcall(m)
             if okk and typeof(r) == "Instance" then r = {r} end
             if okk and type(r) == "table" and #r > 0 then
                 objs = r
@@ -1471,7 +1627,7 @@ local function loadAccessoryTemplate(id)
         if d then found = d break end
     end
     local tpl = found and found:Clone()
-    for _, o in ipairs(objs) do pcall(function() o:Destroy() end) end
+    for _, o in ipairs(objs) do lpcall(function() o:Destroy() end) end
     if not tpl then return nil, "tidak ada Accessory di aset ini" end
     for _, d in ipairs(tpl:GetDescendants()) do
         if d:IsA("LuaSourceContainer") then d:Destroy() end
@@ -1488,7 +1644,7 @@ function addItem(id)
     local tpl, err = loadAccessoryTemplate(id)
     if not tpl then return false, err end
     local acc = tpl:Clone()
-    local okk, e = pcall(function() hum:AddAccessory(acc) end)
+    local okk, e = attachAccessory(hum, char, acc)
     if not okk then
         acc:Destroy()
         return false, "AddAccessory gagal: " .. short(e)
@@ -1501,7 +1657,7 @@ function removeItem(id)
     local acc = equippedItems[id]
     equippedItems[id] = nil
     if acc then
-        pcall(function() acc:Destroy() end)
+        lpcall(function() acc:Destroy() end)
         return true
     end
     return false
@@ -1515,42 +1671,311 @@ local function reapplyItems()
     for _, id in ipairs(ids) do addItem(id) end
 end
 
--- Pilih metode sesuai pengaturan: langsung, salinan, atau otomatis (langsung dulu, lalu salinan)
-function applyAvatar(target, kind, value)
-    local log = {}
-    if avatarMethod ~= "clone" then
-        local okd, info, bad = applyDirect(target, kind, value)
-        local partial = okd and bad and #bad > 0
-        if okd and not partial then
-            stopSwap(target)
-            if target == plr then reapplyItems() end
-            return true, "langsung: " .. tostring(info)
-        end
-        if partial then
-            local list = table.concat(bad, ", ")
-            if avatarMethod == "direct" then
-                stopSwap(target)
-                if target == plr then reapplyItems() end
-                return true, "langsung, tapi sebagian belum berubah (" .. list .. ")"
+-- ===== Metode "Struktur": baca data bagian avatar sumber, lalu ubah struktur karakter sendiri =====
+-- Tidak memanggil ApplyDescription dan tidak membuat model tiruan: pakaian, warna, mesh, tekstur,
+-- wajah, dan aksesori karakter kita diganti langsung mengikuti data sumber (cocok untuk R6).
+structState = {}   -- [Player] = {snap, kind, value}
+local APPEAR_CLASSES = {"SpecialMesh", "Decal", "Texture", "SurfaceAppearance", "FileMesh", "BlockMesh", "CylinderMesh"}
+
+local function isAppearanceChild(d)
+    for _, cls in ipairs(APPEAR_CLASSES) do
+        if d:IsA(cls) then return true end
+    end
+    return false
+end
+
+local function fmtVec(v)
+    return string.format("(%.2f, %.2f, %.2f)", v.X, v.Y, v.Z)
+end
+
+-- Daftar baris teks berisi semua data tampilan sebuah karakter / model avatar
+local function scanModel(model)
+    local out = {}
+    local function add(t) table.insert(out, t) end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    add("Rig: " .. (hum and hum.RigType.Name or "tidak diketahui"))
+    for _, c in ipairs(model:GetChildren()) do
+        if c:IsA("BodyColors") then
+            add(string.format("BodyColors: kepala=%s badan=%s tangan kiri=%s tangan kanan=%s kaki kiri=%s kaki kanan=%s",
+                tostring(c.HeadColor3), tostring(c.TorsoColor3), tostring(c.LeftArmColor3),
+                tostring(c.RightArmColor3), tostring(c.LeftLegColor3), tostring(c.RightLegColor3)))
+        elseif c:IsA("Shirt") then
+            add("Shirt: " .. tostring(c.ShirtTemplate))
+        elseif c:IsA("Pants") then
+            add("Pants: " .. tostring(c.PantsTemplate))
+        elseif c:IsA("ShirtGraphic") then
+            add("ShirtGraphic: " .. tostring(c.Graphic))
+        elseif c:IsA("CharacterMesh") then
+            add(string.format("CharacterMesh %s: MeshId=%s Base=%s Overlay=%s", tostring(c.BodyPart),
+                tostring(c.MeshId), tostring(c.BaseTextureId), tostring(c.OverlayTextureId)))
+        elseif c:IsA("Accessory") or c:IsA("Hat") then
+            local line = "Aksesori " .. c.Name
+            local h = c:FindFirstChild("Handle")
+            if h then
+                if h:IsA("MeshPart") then
+                    line = line .. " | Handle MeshPart MeshId=" .. tostring(h.MeshId) .. " TextureID=" .. tostring(h.TextureID)
+                end
+                local sm = h:FindFirstChildOfClass("SpecialMesh")
+                if sm then
+                    line = line .. " | Handle SpecialMesh MeshId=" .. tostring(sm.MeshId) .. " TextureId=" .. tostring(sm.TextureId)
+                        .. " Scale=" .. fmtVec(sm.Scale)
+                end
             end
-            table.insert(log, "Langsung hanya sebagian, belum berubah: " .. list)
-        else
-            table.insert(log, "Langsung: " .. tostring(info))
-            if avatarMethod == "direct" then return false, table.concat(log, " | ") end
+            add(line)
+        elseif c:IsA("BasePart") and c.Name ~= "HumanoidRootPart" then
+            local line = "[" .. c.Name .. "] warna=" .. tostring(c.Color)
+            if c:IsA("MeshPart") then
+                line = line .. " | MeshId=" .. tostring(c.MeshId) .. " | TextureID=" .. tostring(c.TextureID)
+            end
+            for _, d in ipairs(c:GetChildren()) do
+                if d:IsA("SpecialMesh") then
+                    line = line .. " | SpecialMesh(MeshId=" .. tostring(d.MeshId) .. ", TextureId=" .. tostring(d.TextureId)
+                        .. ", MeshType=" .. tostring(d.MeshType.Name) .. ", Scale=" .. fmtVec(d.Scale)
+                        .. ", Offset=" .. fmtVec(d.Offset) .. ")"
+                elseif d:IsA("Decal") or d:IsA("Texture") then
+                    line = line .. " | " .. d.ClassName .. " " .. d.Name .. "=" .. tostring(d.Texture)
+                elseif d:IsA("SurfaceAppearance") then
+                    line = line .. " | SurfaceAppearance(Color=" .. tostring(d.ColorMap) .. ", Normal=" .. tostring(d.NormalMap) .. ")"
+                end
+            end
+            add(line)
         end
     end
+    return out
+end
+
+-- Ambil model sumber: karakter pemain di server (live), atau model buatan dari akun mana pun
+local function getSourceModel(kind, value, rigType, log)
+    if kind == "player" then
+        local ch = value.Character
+        if not ch then return nil, "pemain sumber belum punya karakter" end
+        return ch, false
+    end
+    local m = modelFromUserId(value, rigType, log)
+    if not m then return nil, table.concat(log, " | ") end
+    return m, true
+end
+
+-- Pindai data avatar sumber (dipanggil tombol Pindai): (daftar baris, label) atau (nil, alasan)
+function scanAvatar(kind, value)
+    local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+    local rig = hum and hum.RigType or Enum.HumanoidRigType.R15
+    local log = {}
+    local model, generated = getSourceModel(kind, value, rig, log)
+    if not model then return nil, generated end
+    local okk, lines = lpcall(scanModel, model)
+    if generated then lpcall(function() model:Destroy() end) end
+    if not okk then return nil, "gagal memindai: " .. short(lines) end
+    return lines, (kind == "player") and value.Name or ("ID " .. tostring(value))
+end
+
+-- Salinan kondisi awal karakter, untuk tombol Kembalikan
+local function snapshotStructure(char)
+    local snap = {outfit = {}, parts = {}}
+    for _, c in ipairs(char:GetChildren()) do
+        if isOutfitPiece(c) then
+            local okc, cl = lpcall(function() return c:Clone() end)
+            if okc and cl then table.insert(snap.outfit, cl) end
+        end
+    end
+    for _, p in ipairs(char:GetChildren()) do
+        if p:IsA("BasePart") then
+            local rec = {part = p, color = p.Color, kids = {}}
+            if p:IsA("MeshPart") then rec.meshId, rec.textureId = p.MeshId, p.TextureID end
+            for _, d in ipairs(p:GetChildren()) do
+                if isAppearanceChild(d) then
+                    local okc, cl = lpcall(function() return d:Clone() end)
+                    if okc and cl then table.insert(rec.kids, cl) end
+                end
+            end
+            table.insert(snap.parts, rec)
+        end
+    end
+    return snap
+end
+
+-- Samakan tampilan satu bagian tubuh: warna, mesh/tekstur, SpecialMesh, wajah, dll.
+local function copyPartLook(src, dst)
+    local srcHasLook = src:IsA("MeshPart")
+    for _, d in ipairs(src:GetChildren()) do
+        if isAppearanceChild(d) then srcHasLook = true end
+    end
+    lpcall(function() dst.Color = src.Color end)
+    if src:IsA("MeshPart") and dst:IsA("MeshPart") then
+        lpcall(function() dst.TextureID = src.TextureID end)
+        lpcall(function() if dst.MeshId ~= src.MeshId then dst.MeshId = src.MeshId end end)
+    end
+    -- jangan hapus tampilan bagian ini kalau sumber tidak punya data tampilan sama sekali
+    if not srcHasLook then return end
+    local hasKids = false
+    for _, d in ipairs(src:GetChildren()) do
+        if isAppearanceChild(d) then hasKids = true end
+    end
+    if not hasKids then return end
+    for _, d in ipairs(dst:GetChildren()) do
+        if isAppearanceChild(d) then d:Destroy() end
+    end
+    for _, d in ipairs(src:GetChildren()) do
+        if isAppearanceChild(d) then
+            local okc, cl = lpcall(function() return d:Clone() end)
+            if okc and cl then cl.Parent = dst end
+        end
+    end
+end
+
+-- Kembalikan (berhasil?, ringkasan / alasan gagal)
+function restoreStructure(target)
+    local st = structState[target]
+    if not st then return false end
+    structState[target] = nil
+    local char = target.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not (char and hum) then return true end
+    wipeOutfit(char)
+    for _, cl in ipairs(st.snap.outfit) do
+        local c2 = cl:Clone()
+        if c2:IsA("Accessory") or c2:IsA("Hat") then
+            attachAccessory(hum, char, c2)
+        else
+            c2.Parent = char
+        end
+    end
+    for _, rec in ipairs(st.snap.parts) do
+        local p = rec.part
+        if p and p.Parent == char then
+            lpcall(function() p.Color = rec.color end)
+            if rec.meshId then
+                lpcall(function() p.TextureID = rec.textureId end)
+                lpcall(function() p.MeshId = rec.meshId end)
+            end
+            for _, d in ipairs(p:GetChildren()) do
+                if isAppearanceChild(d) then d:Destroy() end
+            end
+            for _, kid in ipairs(rec.kids) do
+                local k2 = kid:Clone()
+                k2.Parent = p
+            end
+        end
+    end
+    return true
+end
+
+function applyStructure(target, kind, value)
+    local char = target.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not (char and hum) then return false, "karakter target belum ada" end
+
+    local log = {}
+    local src, generated = getSourceModel(kind, value, hum.RigType, log)
+    if not src then return false, generated end
+
+    local st = structState[target]
+    if not st then
+        st = {snap = snapshotStructure(char)}
+        structState[target] = st
+    end
+    st.kind, st.value = kind, value
+
+    local srcHum = src:FindFirstChildOfClass("Humanoid")
+    local rigNote = ""
+    if srcHum and srcHum.RigType ~= hum.RigType then
+        rigNote = " (rig berbeda: " .. srcHum.RigType.Name .. " ke " .. hum.RigType.Name .. ")"
+    end
+
+    wipeOutfit(char)
+    local nCloth, nParts, nAcc, nSrcAcc, accFail = 0, 0, 0, 0, {}
+    for _, c in ipairs(src:GetChildren()) do
+        if c:IsA("Shirt") or c:IsA("Pants") or c:IsA("ShirtGraphic") or c:IsA("BodyColors") or c:IsA("CharacterMesh") then
+            local okc, cl = lpcall(function() return c:Clone() end)
+            if okc and cl then
+                cl.Parent = char
+                nCloth = nCloth + 1
+            end
+        elseif c:IsA("Accessory") or c:IsA("Hat") then
+            nSrcAcc = nSrcAcc + 1
+            local okc, cl = lpcall(function() return c:Clone() end)
+            if okc and cl then
+                local oka, why = attachAccessory(hum, char, cl)
+                if oka then
+                    nAcc = nAcc + 1
+                else
+                    lpcall(function() cl:Destroy() end)
+                    table.insert(accFail, c.Name .. ": " .. tostring(why))
+                end
+            else
+                table.insert(accFail, c.Name .. ": gagal Clone")
+            end
+        end
+    end
+    for _, sp in ipairs(src:GetChildren()) do
+        if sp:IsA("BasePart") and sp.Name ~= "HumanoidRootPart" then
+            local dp = char:FindFirstChild(sp.Name)
+            if dp and dp:IsA("BasePart") then
+                copyPartLook(sp, dp)
+                nParts = nParts + 1
+            end
+        end
+    end
+    if generated then lpcall(function() src:Destroy() end) end
+
+    if nCloth + nParts + nAcc == 0 then
+        restoreStructure(target)
+        return false, "tidak ada data yang cocok untuk disalin" .. rigNote
+    end
+    if #accFail > 0 then
+        Log.add("WARN", "struktur", "Aksesori gagal dipasang: " .. table.concat(accFail, "; "))
+    end
+    local accNote = ""
+    if nSrcAcc == 0 then accNote = " (sumber tidak punya aksesori)" end
+    return true, string.format("%d pakaian/warna, %d bagian tubuh, %d dari %d aksesori%s%s", nCloth, nParts, nAcc, nSrcAcc, accNote, rigNote)
+end
+
+-- Pilih metode sesuai pengaturan: struktur, visual (model yang mengikuti), langsung, atau otomatis
+function applyAvatar(target, kind, value)
+    local log = {}
+    local m = avatarMethod
+
+    if m == "struct" or m == "auto" then
+        stopSwap(target)
+        restoreDirect(target)
+        local oks, info = applyStructure(target, kind, value)
+        if oks then
+            if target == plr then reapplyItems() end
+            return true, "struktur: " .. tostring(info)
+        end
+        table.insert(log, "Struktur: " .. tostring(info))
+        if m == "struct" then return false, table.concat(log, " | ") end
+    end
+
+    if m == "direct" then
+        stopSwap(target)
+        restoreStructure(target)
+        local okd, info, bad = applyDirect(target, kind, value)
+        if okd then
+            if target == plr then reapplyItems() end
+            if bad and #bad > 0 then
+                return true, "langsung, tapi sebagian belum berubah (" .. table.concat(bad, ", ") .. ")"
+            end
+            return true, "langsung: " .. tostring(info)
+        end
+        return false, "Langsung: " .. tostring(info)
+    end
+
+    -- Visual: model avatar yang mengikuti karakter (juga cadangan untuk Otomatis)
     restoreDirect(target)
-    local oks, info = applySwap(target, kind, value)
-    if oks then return true, "salinan: " .. tostring(info) end
-    table.insert(log, "Salinan: " .. tostring(info))
+    restoreStructure(target)
+    local oks2, info2 = applySwap(target, kind, value)
+    if oks2 then return true, "visual: " .. tostring(info2) end
+    table.insert(log, "Visual: " .. tostring(info2))
     return false, table.concat(log, " | ")
 end
 
+
 -- Pasang ulang otomatis saat target respawn, dan bersihkan kalau pemain keluar
 local function watchPlayer(p)
-    table.insert(avatarConns, p.CharacterAdded:Connect(function(char)
+    table.insert(avatarConns, LogConnect(p.CharacterAdded, "L1976 CharacterAdded", function(char)
         if p == plr and alive and next(equippedItems) ~= nil then
-            task.spawn(function()
+            LogSpawn("L1978", function()
                 char:WaitForChild("Humanoid", 10)
                 task.wait(2)
                 if alive then reapplyItems() end
@@ -1558,18 +1983,25 @@ local function watchPlayer(p)
         end
         local sw = swaps[p]
         local ds = directState[p]
-        if not alive or not (sw or ds) then return end
+        local ss = structState[p]
+        if not alive or not (sw or ds or ss) then return end
         if not avatarAuto then
             stopSwap(p)
             directState[p] = nil
+            structState[p] = nil
             return
         end
-        task.spawn(function()
+        LogSpawn("L1994", function()
             char:WaitForChild("Humanoid", 10)
             char:WaitForChild("HumanoidRootPart", 10)
             task.wait(1.2)
             local curSw = swaps[p]
             if alive and curSw then linkSwap(p, curSw) end
+            local curSt = structState[p]
+            if alive and curSt and curSt.kind then
+                applyStructure(p, curSt.kind, curSt.value)
+                if p == plr then reapplyItems() end
+            end
             local curDs = directState[p]
             local hum = char:FindFirstChildOfClass("Humanoid")
             if alive and curDs and curDs.desc and hum then
@@ -1581,8 +2013,8 @@ local function watchPlayer(p)
     end))
 end
 for _, p in ipairs(Players:GetPlayers()) do watchPlayer(p) end
-table.insert(avatarConns, Players.PlayerAdded:Connect(watchPlayer))
-table.insert(avatarConns, Players.PlayerRemoving:Connect(function(p) stopSwap(p); directState[p] = nil end))
+table.insert(avatarConns, LogConnect(Players.PlayerAdded, "L2016 PlayerAdded", watchPlayer))
+table.insert(avatarConns, LogConnect(Players.PlayerRemoving, "L2017 PlayerRemoving", function(p) stopSwap(p); directState[p] = nil; structState[p] = nil end))
 
 -- ===== UI =====
 sg = Instance.new("ScreenGui")
@@ -1591,7 +2023,7 @@ sg.ResetOnSpawn = false
 sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 do
     local holder
-    local okh = pcall(function() holder = (gethui and gethui()) or game:GetService("CoreGui") end)
+    local okh = lpcall(function() holder = (gethui and gethui()) or game:GetService("CoreGui") end)
     if not okh or not holder then holder = plr:WaitForChild("PlayerGui") end
     sg.Parent = holder
 end
@@ -1650,7 +2082,7 @@ function mkButton(parent, text, cb, kind)
         TextColor3 = C_TEXT, TextSize = 12, Font = FONT_B, TextWrapped = true,
     }, parent)
     corner(b, 6)
-    b.MouseButton1Click:Connect(cb)
+    LogConnect(b.MouseButton1Click, "Tombol: " .. tostring(text), cb)
     return b
 end
 
@@ -1690,7 +2122,7 @@ function mkToggle(parent, text, init, cb)
         knob.Position = state and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
     end
     render()
-    row.MouseButton1Click:Connect(function()
+    LogConnect(row.MouseButton1Click, "Sakelar: " .. tostring(text), function()
         state = not state
         render()
         cb(state)
@@ -1785,7 +2217,7 @@ function mkSlider(page, sl)
         val.Text = fmt(shown)
     end
     local function refresh()
-        local okv, cur = pcall(getv)
+        local okv, cur = lpcall(getv)
         if okv and type(cur) == "number" then draw((cur - min) / (max - min), cur) end
     end
     refresh()
@@ -1797,9 +2229,9 @@ function mkSlider(page, sl)
         setv(v)
         saved[name] = v
         draw(alpha, v)
-        for _, f in ipairs(swatchUpdaters) do pcall(f) end
+        for _, f in ipairs(swatchUpdaters) do lpcall(f) end
     end
-    hit.InputBegan:Connect(function(input)
+    LogConnect(hit.InputBegan, "L2234 InputBegan", function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
         or input.UserInputType == Enum.UserInputType.Touch then
             activeDrag = {input = input, page = page, fn = fromInput}
@@ -1851,7 +2283,7 @@ function showTab(name)
         tabBars[n].Visible = (n == name)
     end
 end
-local TABS = {"Visual", "Cahaya", "Preset", "Skybox", "Kamera", "Avatar"}
+local TABS = {"Visual", "Cahaya", "Preset", "Skybox", "Kamera", "Avatar", "Log"}
 for i, name in ipairs(TABS) do
     pages[name] = mkPage(content)
     local b = new("TextButton", {
@@ -1863,11 +2295,11 @@ for i, name in ipairs(TABS) do
         Size = UDim2.new(0.5, 0, 0, 2), Position = UDim2.new(0.25, 0, 1, -2),
         BackgroundColor3 = C_ACCENT, BorderSizePixel = 0, Visible = false,
     }, b)
-    b.MouseButton1Click:Connect(function() showTab(name) end)
+    LogConnect(b.MouseButton1Click, "L2298 MouseButton1Click", function() showTab(name) end)
 end
 
 local collapsed = false
-minBtn.MouseButton1Click:Connect(function()
+LogConnect(minBtn.MouseButton1Click, "L2302 MouseButton1Click", function()
     collapsed = not collapsed
     win.Size = UDim2.fromOffset(W, collapsed and 32 or H)
     tabRow.Visible, content.Visible, statusLbl.Visible = not collapsed, not collapsed, not collapsed
@@ -1882,20 +2314,25 @@ local toggleBtn = new("TextButton", {
 }, sg)
 corner(toggleBtn, 18)
 stroke(toggleBtn)
-toggleBtn.MouseButton1Click:Connect(function() win.Visible = not win.Visible end)
-UIS.InputBegan:Connect(function(input, gpe)
+LogConnect(toggleBtn.MouseButton1Click, "L2317 MouseButton1Click", function() win.Visible = not win.Visible end)
+Log.badge = new("TextLabel", {
+    Size = UDim2.fromOffset(18, 18), Position = UDim2.new(1, -10, 0, -6), BackgroundColor3 = C_DANGER,
+    Text = "0", TextColor3 = Color3.new(1, 1, 1), TextSize = 10, Font = FONT_B, Visible = false, ZIndex = 5,
+}, toggleBtn)
+corner(Log.badge, 9)
+LogConnect(UIS.InputBegan, "L2323 InputBegan", function(input, gpe)
     if alive and not gpe and input.KeyCode == Enum.KeyCode.RightShift then win.Visible = not win.Visible end
 end)
 
 -- Geser jendela lewat bilah judul + handler global slider
 local winDrag = nil
-titleBar.InputBegan:Connect(function(input)
+LogConnect(titleBar.InputBegan, "L2329 InputBegan", function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1
     or input.UserInputType == Enum.UserInputType.Touch then
         winDrag = {input = input, start = input.Position, pos = win.Position}
     end
 end)
-UIS.InputChanged:Connect(function(input)
+LogConnect(UIS.InputChanged, "L2335 InputChanged", function(input)
     if not alive then return end
     local function matches(d)
         return input == d.input
@@ -1909,7 +2346,7 @@ UIS.InputChanged:Connect(function(input)
                                  winDrag.pos.Y.Scale, winDrag.pos.Y.Offset + d.Y)
     end
 end)
-UIS.InputEnded:Connect(function(input)
+LogConnect(UIS.InputEnded, "L2349 InputEnded", function(input)
     local function ends(d)
         return input == d.input
             or (input.UserInputType == Enum.UserInputType.MouseButton1
@@ -1984,7 +2421,7 @@ local function mkColorGroup(page, title, prefix, getColor)
     corner(sw, 4)
     stroke(sw)
     local function upd()
-        local okc, c = pcall(getColor)
+        local okc, c = lpcall(getColor)
         if okc and typeof(c) == "Color3" then sw.BackgroundColor3 = c end
     end
     upd()
@@ -2110,7 +2547,7 @@ local function mkField(parent, labelText, placeholder)
     }, row)
     corner(box, 6)
     new("UIPadding", {PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8)}, box)
-    box:GetPropertyChangedSignal("Text"):Connect(function()
+    LogConnect(box:GetPropertyChangedSignal("Text"), "L2550 Text/Visible berubah", function()
         lbl.TextColor3 = firstId(box.Text) and C_ACCENT or C_MUTED
     end)
     return box
@@ -2119,7 +2556,7 @@ end
 for i, f in ipairs(FACE_UI) do
     local box = mkField(spage, f[1], "asset ID")
     faceBoxes[i] = box
-    box.FocusLost:Connect(function()
+    LogConnect(box.FocusLost, "L2559 FocusLost", function()
         local nums = {}
         for n in string.gmatch(box.Text, "%d+") do table.insert(nums, n) end
         if #nums == 6 then
@@ -2194,16 +2631,16 @@ local upBtn, dnBtn = mkFloat("▲", -52), mkFloat("▼", 6)
 local function isPress(i)
     return i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1
 end
-upBtn.InputBegan:Connect(function(i) if isPress(i) then up = true end end)
-upBtn.InputEnded:Connect(function() up = false end)
-dnBtn.InputBegan:Connect(function(i) if isPress(i) then down = true end end)
-dnBtn.InputEnded:Connect(function() down = false end)
+LogConnect(upBtn.InputBegan, "L2634 InputBegan", function(i) if isPress(i) then up = true end end)
+LogConnect(upBtn.InputEnded, "L2635 InputEnded", function() up = false end)
+LogConnect(dnBtn.InputBegan, "L2636 InputBegan", function(i) if isPress(i) then down = true end end)
+LogConnect(dnBtn.InputEnded, "L2637 InputEnded", function() down = false end)
 
 local pad = new("Frame", {
     Size = UDim2.new(0.5, 0, 1, 0), Position = UDim2.new(0.5, 0, 0, 0), BackgroundTransparency = 1,
     Active = true, ZIndex = 0, Visible = false,
 }, sg)
-pad.InputBegan:Connect(function(input)
+LogConnect(pad.InputBegan, "L2643 InputBegan", function(input)
     if input.UserInputType == Enum.UserInputType.Touch and not lookInput then lookInput = input end
 end)
 
@@ -2254,7 +2691,7 @@ function mkPlayerList(parent, getSel, setSel)
     new("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, frame)
     local function refresh()
         if not alive then return end
-        pcall(function()
+        lpcall(function()
             for _, c in ipairs(frame:GetChildren()) do
                 if c:IsA("TextButton") then c:Destroy() end
             end
@@ -2273,7 +2710,7 @@ function mkPlayerList(parent, getSel, setSel)
                 }, frame)
                 corner(b, 6)
                 new("UIPadding", {PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, b)
-                b.MouseButton1Click:Connect(function()
+                LogConnect(b.MouseButton1Click, "L2713 MouseButton1Click", function()
                     setSel(p)
                     refresh()
                 end)
@@ -2281,8 +2718,8 @@ function mkPlayerList(parent, getSel, setSel)
         end)
     end
     refresh()
-    table.insert(avatarConns, Players.PlayerAdded:Connect(function() task.defer(refresh) end))
-    table.insert(avatarConns, Players.PlayerRemoving:Connect(function() task.defer(refresh) end))
+    table.insert(avatarConns, LogConnect(Players.PlayerAdded, "L2721 PlayerAdded", function() LogDefer("L2721", refresh) end))
+    table.insert(avatarConns, LogConnect(Players.PlayerRemoving, "L2722 PlayerRemoving", function() LogDefer("L2722", refresh) end))
     return frame
 end
 
@@ -2322,7 +2759,7 @@ local previewTxt = new("TextLabel", {
     TextXAlignment = Enum.TextXAlignment.Left,
 }, previewRow)
 checkSource = function()
-    task.spawn(function()
+    LogSpawn("L2762", function()
         local userId, err = resolveUserId(srcBox.Text)
         if not userId then
             previewRow.Visible = false
@@ -2330,8 +2767,8 @@ checkSource = function()
             return
         end
         setStatus("Memeriksa akun...")
-        local okn, name = pcall(function() return Players:GetNameFromUserIdAsync(userId) end)
-        local okt, img = pcall(function()
+        local okn, name = lpcall(function() return Players:GetNameFromUserIdAsync(userId) end)
+        local okt, img = lpcall(function()
             return (Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.AvatarBust, Enum.ThumbnailSize.Size100x100))
         end)
         previewImg.Image = (okt and img) or ""
@@ -2352,23 +2789,24 @@ mkHeader(apage, "Dipakai oleh (target di server ini)")
 mkPlayerList(apage, function() return selectedTarget end, function(p) selectedTarget = p end)
 
 mkHeader(apage, "Metode")
-local methodGrid = mkGrid(apage, 3)
+local methodGrid = mkGrid(apage, 4)
 local methodBtns = {}
 local function renderMethod()
     for k, b in pairs(methodBtns) do
         b.BackgroundColor3 = (k == avatarMethod) and C_ACCENT or C_SURF2
     end
 end
-methodBtns.auto = mkButton(methodGrid, "Otomatis", function() avatarMethod = "auto"; renderMethod() end)
+methodBtns.struct = mkButton(methodGrid, "Struktur", function() avatarMethod = "struct"; renderMethod() end)
+methodBtns.clone = mkButton(methodGrid, "Visual", function() avatarMethod = "clone"; renderMethod() end)
 methodBtns.direct = mkButton(methodGrid, "Langsung", function() avatarMethod = "direct"; renderMethod() end)
-methodBtns.clone = mkButton(methodGrid, "Salinan", function() avatarMethod = "clone"; renderMethod() end)
+methodBtns.auto = mkButton(methodGrid, "Otomatis", function() avatarMethod = "auto"; renderMethod() end)
 renderMethod()
-mkNote(apage, "Langsung: mengganti pakaian dan aksesori karakter, seperti script di video. Salinan: membuat model avatar yang mengikuti karakter. Otomatis: coba Langsung dulu, kalau gagal pakai Salinan.")
+mkNote(apage, "Struktur (disarankan untuk R6): membaca data bagian avatar sumber (pakaian, warna, mesh, tekstur, wajah, aksesori) lalu mengubah karakter kamu sendiri. Visual: model avatar utuh yang mengikuti karakter. Langsung: ApplyDescription. Otomatis: Struktur dulu, kalau gagal pakai Visual.")
 
 mkHeader(apage, "Aksi")
 local ag = mkGrid(apage, 2)
 doApply = function()
-    task.spawn(function()
+    LogSpawn("L2809", function()
         local target = selectedTarget
         if not (target and target.Parent) then
             setStatus("Pilih target dulu")
@@ -2421,6 +2859,34 @@ mkButton(ag, "Kembalikan", function()
         setStatus("Belum ada avatar yang diterapkan ke " .. target.Name)
     end
 end, "danger")
+mkButton(apage, "Pindai data avatar sumber (hasil di tab Log)", function()
+    LogSpawn("pindai", function()
+        local kind, value
+        if srcMode == "player" then
+            if not (selectedSource and selectedSource.Parent) then
+                setStatus("Pilih pemain sumber dulu")
+                return
+            end
+            kind, value = "player", selectedSource
+        else
+            local userId, err = resolveUserId(srcBox.Text)
+            if not userId then
+                setStatus(err)
+                return
+            end
+            kind, value = "user", userId
+        end
+        setStatus("Memindai data avatar...")
+        local lines, label = scanAvatar(kind, value)
+        if not lines then
+            setStatus("Gagal memindai: " .. tostring(label))
+            return
+        end
+        Log.add("INFO", "pindai", "Data avatar " .. tostring(label) .. ":\n" .. table.concat(lines, "\n"))
+        setStatus("Pindai selesai: " .. #lines .. " baris, lihat tab Log")
+        showTab("Log")
+    end)
+end)
 mkToggle(apage, "Pasang ulang saat respawn", avatarAuto, function(v) avatarAuto = v end)
 mkNote(apage, "Hanya terlihat di layarmu. Pemain lain tetap melihat avatar aslinya. Avatar baru mengikuti posisi dan gerakan karakter target.")
 avatarLogLbl = new("TextLabel", {
@@ -2453,9 +2919,9 @@ local function saveCatalog()
     for _, e in ipairs(catalog) do
         if e.cat == "Simpanan" then table.insert(list, {name = e.name, id = e.id}) end
     end
-    pcall(function() writefile(CATALOG_FILE, HttpService:JSONEncode(list)) end)
+    lpcall(function() writefile(CATALOG_FILE, HttpService:JSONEncode(list)) end)
 end
-pcall(function()
+lpcall(function()
     if isfile and readfile and isfile(CATALOG_FILE) then
         for _, e in ipairs(HttpService:JSONDecode(readfile(CATALOG_FILE))) do
             if type(e.id) == "number" then
@@ -2488,10 +2954,10 @@ local function loadPreview(userId)
     previewToken = previewToken + 1
     local token = previewToken
     setStatus("Memuat pratinjau...")
-    task.spawn(function()
-        local okk, model = pcall(function() return Players:CreateHumanoidModelFromUserId(userId) end)
+    LogSpawn("L2957", function()
+        local okk, model = lpcall(function() return Players:CreateHumanoidModelFromUserId(userId) end)
         if token ~= previewToken then
-            if okk and model then pcall(function() model:Destroy() end) end
+            if okk and model then lpcall(function() model:Destroy() end) end
             return
         end
         if not okk or not model then
@@ -2509,7 +2975,7 @@ local function loadPreview(userId)
         local dist = math.max(size.X, size.Y, size.Z) * 1.3
         vpCam.CFrame = CFrame.new(Vector3.new(0, size.Y / 2.5, dist), Vector3.new(0, size.Y / 2.5, 0))
         local angle = 0
-        previewConn = RS.RenderStepped:Connect(function(dt)
+        previewConn = LogConnect(RS.RenderStepped, "L2978 RenderStepped", function(dt)
             if not alive or not model.Parent or not hrp.Parent then
                 if previewConn then previewConn:Disconnect(); previewConn = nil end
                 return
@@ -2555,13 +3021,13 @@ local function renderCatalog()
                 Text = e.name, TextColor3 = C_TEXT, TextSize = 10, Font = FONT, TextWrapped = true,
                 TextTruncate = Enum.TextTruncate.AtEnd,
             }, card)
-            task.spawn(function()
-                local okt, tex = pcall(function()
+            LogSpawn("L3024", function()
+                local okt, tex = lpcall(function()
                     return (Players:GetUserThumbnailAsync(e.id, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100))
                 end)
                 if okt and tex and img.Parent then img.Image = tex end
             end)
-            card.MouseButton1Click:Connect(function() selectEntry(e) end)
+            LogConnect(card.MouseButton1Click, "L3030 MouseButton1Click", function() selectEntry(e) end)
         end
     end
 end
@@ -2593,13 +3059,13 @@ mkButton(catActions, "Terapkan avatar ini", function()
     doApply()
 end, "primary")
 mkButton(catActions, "Simpan dari kotak", function()
-    task.spawn(function()
+    LogSpawn("L3062", function()
         local userId, err = resolveUserId(srcBox.Text)
         if not userId then
             setStatus(err)
             return
         end
-        local okn, name = pcall(function() return Players:GetNameFromUserIdAsync(userId) end)
+        local okn, name = lpcall(function() return Players:GetNameFromUserIdAsync(userId) end)
         table.insert(catalog, {cat = "Simpanan", name = okn and name or tostring(userId), id = userId})
         saveCatalog()
         catCurrent = "Simpanan"
@@ -2644,7 +3110,7 @@ local function renderItems()
 end
 for _, it in ipairs(ITEMS) do
     itemBtns[it.id] = mkButton(itemGrid, it.name, function()
-        task.spawn(function()
+        LogSpawn("L3113", function()
             if equippedItems[it.id] then
                 removeItem(it.id)
                 setStatus("Dilepas: " .. it.name)
@@ -2663,7 +3129,7 @@ mkHeader(itemGroup, "Asset ID kustom")
 local itemBox = mkBox(itemGroup, "Asset ID aksesori")
 local itemActions = mkGrid(itemGroup, 2)
 mkButton(itemActions, "Tambah", function()
-    task.spawn(function()
+    LogSpawn("L3132", function()
         local idText = string.match(itemBox.Text or "", "%d+")
         if not idText then
             setStatus("Isi asset ID dulu")
@@ -2681,6 +3147,258 @@ mkButton(itemActions, "Lepas semua", function()
     setStatus("Semua item dilepas")
 end, "danger")
 
+-- ===== Tab Log =====
+local lpage = pages["Log"]
+local logFilter = "all"
+local autoOpenLog = false
+local logBox, logHead
+
+local function fmtTime(t)
+    return string.format("%02d:%04.1f", math.floor(t / 60), t % 60)
+end
+
+local function buildLogText(full)
+    local allowAll = {INFO = true, WARN = true, ERROR = true}
+    local allowWarn = {WARN = true, ERROR = true}
+    local allowErr = {ERROR = true}
+    local allow = full and allowAll or ((logFilter == "error" and allowErr) or (logFilter == "warn" and allowWarn) or allowAll)
+    local list = {}
+    for _, e in ipairs(Log.entries) do
+        if allow[e.level] then table.insert(list, e) end
+    end
+    local first = full and 1 or math.max(1, #list - 120)
+    local out = {}
+    for i = first, #list do
+        local e = list[i]
+        table.insert(out, string.format("[%s] %s %s%s: %s", fmtTime(e.t), e.level, e.src,
+            (e.count > 1) and (" x" .. e.count) or "", e.msg))
+    end
+    if #out == 0 then return "(log kosong)" end
+    return table.concat(out, "\n")
+end
+
+local function countKinds()
+    local n = {INFO = 0, WARN = 0, ERROR = 0}
+    for _, e in ipairs(Log.entries) do n[e.level] = (n[e.level] or 0) + 1 end
+    return n
+end
+
+local function updateBadge()
+    local n = countKinds().ERROR
+    if Log.badge then
+        Log.badge.Visible = n > 0
+        Log.badge.Text = tostring(math.min(n, 99))
+    end
+end
+
+local function refreshLog()
+    if not (logBox and lpage.Visible) then return end
+    if logBox:IsFocused() then return end
+    logBox.Text = buildLogText(false)
+    local n = countKinds()
+    logHead.Text = string.format("Error: %d | Peringatan: %d | Info: %d (jenis pesan, bukan jumlah kejadian)", n.ERROR, n.WARN, n.INFO)
+end
+
+Log.header = "Visual Shader log | " .. Log.envInfo()
+Log.onAdd = function(level)
+    if level == "ERROR" then
+        updateBadge()
+        if autoOpenLog then
+            win.Visible = true
+            showTab("Log")
+        end
+    end
+end
+
+mkHeader(lpage, "Log kesalahan")
+logHead = mkNote(lpage, "")
+local lf = mkGrid(lpage, 3)
+local filterBtns = {}
+local function renderFilter()
+    for k, b in pairs(filterBtns) do
+        b.BackgroundColor3 = (k == logFilter) and C_ACCENT or C_SURF2
+    end
+    Log.dirty = true
+    refreshLog()
+end
+filterBtns.all = mkButton(lf, "Semua", function() logFilter = "all"; renderFilter() end)
+filterBtns.warn = mkButton(lf, "Peringatan+", function() logFilter = "warn"; renderFilter() end)
+filterBtns.error = mkButton(lf, "Error", function() logFilter = "error"; renderFilter() end)
+
+local function fullLogText()
+    return Log.header .. "\n" .. buildLogText(true)
+end
+
+local la = mkGrid(lpage, 2)
+mkButton(la, "Salin log", function()
+    local clip = setclipboard or toclipboard
+    if clip then
+        local okc, err = rawpcall(clip, fullLogText())
+        setStatus(okc and "Log disalin ke clipboard" or ("Gagal menyalin: " .. tostring(err)))
+    else
+        setStatus("Executor tidak punya clipboard. Tekan lama kotak log di bawah lalu salin manual.")
+    end
+end)
+mkButton(la, "Bersihkan", function()
+    Log.entries, Log.index = {}, {}
+    Log.counts = {INFO = 0, WARN = 0, ERROR = 0}
+    updateBadge()
+    Log.dirty = true
+    refreshLog()
+end, "danger")
+local lb = mkGrid(lpage, 2)
+mkButton(lb, "Simpan ke file", function()
+    if not writefile then
+        setStatus("Executor tidak punya writefile")
+        return
+    end
+    local okw, err = rawpcall(writefile, "VisualShader_log.txt", fullLogText())
+    setStatus(okw and "Log disimpan: VisualShader_log.txt" or ("Gagal menyimpan: " .. tostring(err)))
+end)
+
+local function runDiagnostics()
+    LogSpawn("diagnostik", function()
+        local pass, fail = 0, 0
+        Log.add("INFO", "diag", "=== Diagnostik dimulai ===")
+        local function check(name, fn)
+            local okc, res = rawpcall(fn)
+            if okc then
+                pass = pass + 1
+                Log.add("INFO", "diag", "PASS " .. name .. ((res ~= nil) and (" -> " .. tostring(res)) or ""))
+            else
+                fail = fail + 1
+                Log.add("ERROR", "diag", "FAIL " .. name .. ": " .. tostring(res))
+            end
+        end
+        local function feat(name, present)
+            Log.add(present and "INFO" or "WARN", "diag", name .. ": " .. (present and "ada" or "TIDAK ADA"))
+        end
+
+        feat("fungsi executor gethui", gethui ~= nil)
+        feat("fungsi executor setclipboard", (setclipboard or toclipboard) ~= nil)
+        feat("fungsi executor writefile", writefile ~= nil)
+        feat("fungsi executor readfile", readfile ~= nil)
+        feat("fungsi executor getgenv", getgenv ~= nil)
+
+        local char = plr.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        check("karakter dan Humanoid ada", function()
+            assert(hum, "Humanoid tidak ditemukan")
+            return hum.RigType.Name .. ", HipHeight " .. tostring(hum.HipHeight)
+        end)
+        check("jumlah Motor6D karakter", function()
+            local n = 0
+            for _, d in ipairs(char:GetDescendants()) do
+                if d:IsA("Motor6D") then n = n + 1 end
+            end
+            return n
+        end)
+        check("jumlah aksesori terpasang", function()
+            local n = 0
+            for _, c in ipairs(char:GetChildren()) do
+                if c:IsA("Accessory") then n = n + 1 end
+            end
+            return n
+        end)
+        check("Humanoid:GetAppliedDescription", function()
+            local d = hum:GetAppliedDescription()
+            return d.ClassName
+        end)
+        check("Humanoid.ApplyDescriptionClientServer tersedia", function()
+            return typeof(hum.ApplyDescriptionClientServer)
+        end)
+        check("Humanoid.ApplyDescription tersedia", function()
+            return typeof(hum.ApplyDescription)
+        end)
+
+        local desc
+        check("Players:GetHumanoidDescriptionFromUserId", function()
+            desc = Players:GetHumanoidDescriptionFromUserId(plr.UserId)
+            return desc.ClassName
+        end)
+        check("Players:CreateHumanoidModelFromDescription", function()
+            assert(desc, "tidak ada deskripsi dari tes sebelumnya")
+            local m = Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R15)
+            local n = #m:GetDescendants()
+            m:Destroy()
+            return n .. " objek"
+        end)
+        check("Players:CreateHumanoidModelFromUserId", function()
+            local m = Players:CreateHumanoidModelFromUserId(plr.UserId)
+            local n = #m:GetDescendants()
+            m:Destroy()
+            return n .. " objek"
+        end)
+        check("Players:GetCharacterAppearanceAsync", function()
+            local m = Players:GetCharacterAppearanceAsync(plr.UserId)
+            local n = #m:GetChildren()
+            m:Destroy()
+            return n .. " item"
+        end)
+        check("game:GetObjects tersedia", function() return typeof(game.GetObjects) end)
+        check("ViewportFrame + WorldModel", function()
+            local v = Instance.new("ViewportFrame")
+            local w = Instance.new("WorldModel")
+            w.Parent = v
+            v:Destroy()
+            return "ok"
+        end)
+        check("pengaturan grafis", function()
+            return tostring(Lighting.Technology) .. ", kualitas " .. tostring(settings().Rendering.QualityLevel)
+        end)
+        check("jumlah slider terdaftar", function() return #S end)
+
+        Log.add("INFO", "diag", string.format("=== Diagnostik selesai: %d lulus, %d gagal ===", pass, fail))
+    end)
+end
+mkButton(lb, "Diagnostik", runDiagnostics, "primary")
+
+mkToggle(lpage, "Catat detail pcall (verbose)", false, function(v) Log.verbose = v end)
+mkToggle(lpage, "Buka tab Log otomatis saat error", false, function(v) autoOpenLog = v end)
+mkNote(lpage, "Log mencatat error dari tombol, loop, dan thread script ini, plus pesan status. Tekan Diagnostik untuk menguji fitur executor dan API avatar, lalu salin atau kirim isi log ke saya. Angka L123 pada pesan = baris di file script.")
+
+logBox = new("TextBox", {
+    Size = UDim2.new(1, 0, 0, 60), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = C_SURF,
+    Text = "", TextColor3 = C_MUTED, TextSize = 11, Font = Enum.Font.Code, TextWrapped = true,
+    MultiLine = true, ClearTextOnFocus = false,
+    TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+}, lpage)
+corner(logBox, 6)
+new("UIPadding", {
+    PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6),
+}, logBox)
+renderFilter()
+
+-- Catat pesan status dan keterangan avatar/skybox ke log
+LogConnect(statusLbl:GetPropertyChangedSignal("Text"), "status", function()
+    local t = statusLbl.Text
+    Log.add(string.find(string.lower(t), "gagal") and "WARN" or "INFO", "status", t)
+end)
+if avatarLogLbl then
+    LogConnect(avatarLogLbl:GetPropertyChangedSignal("Text"), "avatar", function()
+        if avatarLogLbl.Text ~= "" then Log.add("WARN", "avatar", avatarLogLbl.Text) end
+    end)
+end
+if logLbl then
+    LogConnect(logLbl:GetPropertyChangedSignal("Text"), "tes-skybox", function()
+        if logLbl.Text ~= "" then Log.add("INFO", "tes-skybox", logLbl.Text) end
+    end)
+end
+LogConnect(lpage:GetPropertyChangedSignal("Visible"), "log-tab", function()
+    Log.dirty = true
+    refreshLog()
+end)
+LogSpawn("log-refresh", function()
+    while alive do
+        if Log.dirty and lpage.Visible then
+            Log.dirty = false
+            refreshLog()
+        end
+        task.wait(0.5)
+    end
+end)
+Log.add("INFO", "boot", "Script dimuat. " .. Log.envInfo())
+
 showSub("main")
 showTab("Visual")
 
@@ -2688,15 +3406,16 @@ end
 -- Dipanggil otomatis kalau script ini dijalankan lagi (membersihkan instance lama)
 env.__VisualShaderCleanup = function()
     alive = false
-    pcall(resetAll)
-    pcall(wetRestore)
-    pcall(function() for p in pairs(swaps) do stopSwap(p) end end)
-    pcall(function() for p in pairs(directState) do restoreDirect(p) end end)
-    pcall(function() for id in pairs(equippedItems) do removeItem(id) end end)
-    pcall(clearPreview)
-    for _, c in ipairs(avatarConns) do pcall(function() c:Disconnect() end) end
-    pcall(function() if fcOn then setFreecam(false) end end)
-    pcall(function() sg:Destroy() end)
+    lpcall(resetAll)
+    lpcall(wetRestore)
+    lpcall(function() for p in pairs(swaps) do stopSwap(p) end end)
+    lpcall(function() for p in pairs(directState) do restoreDirect(p) end end)
+    lpcall(function() for p in pairs(structState) do restoreStructure(p) end end)
+    lpcall(function() for id in pairs(equippedItems) do removeItem(id) end end)
+    lpcall(clearPreview)
+    for _, c in ipairs(avatarConns) do lpcall(function() c:Disconnect() end) end
+    lpcall(function() if fcOn then setFreecam(false) end end)
+    lpcall(function() sg:Destroy() end)
 end
 
 end, function(e)
@@ -2705,6 +3424,7 @@ end, function(e)
 end)
 
 if not __VS_ok then
+    Log.add("ERROR", "boot", __VS_err)
     warn("[VisualShader] gagal dimuat: " .. tostring(__VS_err))
     pcall(function()
         local holder = (gethui and gethui()) or game:GetService("CoreGui")
